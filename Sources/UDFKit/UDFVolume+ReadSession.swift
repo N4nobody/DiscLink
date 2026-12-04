@@ -21,7 +21,7 @@ extension UDFVolume {
         try requireTrustedReadSession()
         guard let committed = committedReadState, vatRef != nil, device.isSequential,
               let renewable = device as? RenewableReadSession,
-              !transactionInProgress, staged.isEmpty, !cache.hasPendingWrites else { return nil }
+              !transactionInProgress, staged.isEmpty, stagedDirectories.isEmpty, !cache.hasPendingWrites else { return nil }
         let physical = try sector(address)
         guard !readSessionRecoveryAttempted else {
             throw stopUntrustedReadSession(L("重新打开读取会话后仍无法读取文件条目", "File entries are still unreadable after reopening the read session"))

@@ -1,5 +1,22 @@
 import Foundation
 
+final class StagedDirectory {
+    let fe: FileEntry
+    var fids: [FID]
+    var dirty = false
+    var touchedAt: Date?
+
+    init(fe: FileEntry, fids: [FID]) {
+        self.fe = fe
+        self.fids = fids
+    }
+
+    func markDirty(now: Date?) {
+        dirty = true
+        if let now { touchedAt = now }
+    }
+}
+
 /// Write support: add files, create folders, delete. Every public mutation runs as one
 /// transaction: the integrity descriptor is marked "open" on the disc first, all metadata is
 /// staged in the packet cache, flushed, and only then the integrity descriptor is closed again.
@@ -7,11 +24,33 @@ extension UDFVolume {
 
     // MARK: Transactions
 
+    func stageDirectory(_ dir: FileEntry) throws -> StagedDirectory {
+        if let existing = stagedDirectories[dir.addr] { return existing }
+        let state = StagedDirectory(fe: dir, fids: try readFIDs(dir))
+        stagedDirectories[dir.addr] = state
+        stagedDirectoryOrder.append(dir.addr)
+        return state
+    }
+
+    func flushStagedDirectories() throws {
+        for addr in stagedDirectoryOrder {
+            guard let state = stagedDirectories[addr], state.dirty else { continue }
+            state.dirty = false
+            try writeDirectory(state.fe, state.fids, now: state.touchedAt)
+        }
+    }
+
     func transaction(_ body: () throws -> Void) throws {
         if let r = readOnlyReason { throw UDFError(L("无法写入：\(r)", "Can't write: \(r)")) }
         guard !transactionInProgress else { throw UDFError(L("写入操作尚未完成", "A write operation is already in progress")) }
         transactionInProgress = true
-        defer { transactionInProgress = false }
+        stagedDirectories.removeAll()
+        stagedDirectoryOrder.removeAll()
+        defer {
+            transactionInProgress = false
+            stagedDirectories.removeAll()
+            stagedDirectoryOrder.removeAll()
+        }
         if vatRef != nil { try vatTransaction(body); return }
         guard let bm = bitmap else { throw UDFError(L("无法写入：没有空间位图", "Can't write: there is no space bitmap")) }
         let savedBitmap = bm.raw
@@ -22,6 +61,7 @@ extension UDFVolume {
         try cache.flush()
         do {
             try body()
+            try flushStagedDirectories()
             try writeBitmap()
             try cache.flush()
             // 2. Close it only once everything else is on the disc.
@@ -29,6 +69,8 @@ extension UDFVolume {
             try writeLVID()
             try cache.flush()
         } catch {
+            stagedDirectories.removeAll()
+            stagedDirectoryOrder.removeAll()
             cache.discard()
             bm.raw = savedBitmap
             bm.dirtyBlocks.removeAll()
@@ -277,21 +319,28 @@ extension UDFVolume {
         var offsets: [Int] = []
         var size = 0
         for i in fids.indices {
-            if vatRef != nil {
-                // UDF 2.01 2.3.4.4: a FID body may cross a block boundary, but its
-                // 16-byte tag must not. Extend this FID so the next tag has room.
-                let remaining = (blockSize - (size + fids[i].size) % blockSize) % blockSize
-                if remaining > 0 && remaining < 16 {
-                    let extra = fids[i].implUse.isEmpty ? 32 : remaining
-                    fids[i].implUse += [UInt8](repeating: 0, count: extra)
-                    guard fids[i].implUse.count >= 32 else {
-                        throw UDFError(L("目录条目的实现信息损坏", "A folder entry has invalid implementation information"))
-                    }
-                    EntityID.implementation.write(&fids[i].implUse, 0)
+            // Strip boundary padding we added in an earlier pass so repeated edits never
+            // accumulate redundant ImplementationUse bytes.
+            if fids[i].implUse.count >= 32,
+               EntityID.parse(fids[i].implUse, 0).identifier == EntityID.implementation.identifier,
+               fids[i].implUse.dropFirst(32).allSatisfy({ $0 == 0 }) {
+                fids[i].implUse = []
+            }
+            // UDF 2.01 2.3.4.4: on all partition types, a FID body may cross a logical
+            // block boundary, but its 16-byte descriptor tag must not. Extend this FID so
+            // the next tag has at least 16 bytes in the current block.
+            let remaining = (blockSize - (size + fids[i].size) % blockSize) % blockSize
+            if remaining > 0 && remaining < 16 {
+                let wasEmpty = fids[i].implUse.isEmpty
+                let extra = wasEmpty ? 32 : remaining
+                fids[i].implUse += [UInt8](repeating: 0, count: extra)
+                guard fids[i].implUse.count >= 32 else {
+                    throw UDFError(L("目录条目的实现信息损坏", "A folder entry has invalid implementation information"))
                 }
-                guard fids[i].size <= blockSize else {
-                    throw UDFError(L("目录条目过大，无法按扇区边界写入", "A folder entry is too large to fit the sector layout"))
-                }
+                if wasEmpty { EntityID.implementation.write(&fids[i].implUse, 0) }
+            }
+            guard fids[i].size <= blockSize else {
+                throw UDFError(L("目录条目过大，无法按扇区边界写入", "A folder entry is too large to fit the sector layout"))
             }
             offsets.append(size)
             size += fids[i].size
@@ -507,6 +556,203 @@ extension UDFVolume {
         }
     }
 
+    private struct ImportItemSpec {
+        let path: String
+        let directory: Bool
+        let overwrite: Bool
+        let size: UInt64
+    }
+
+    private func collectAddSpecs(from source: URL, to path: String, overwrite: Bool, depth: Int = 0) throws -> [ImportItemSpec] {
+        guard depth < 256 else {
+            throw UDFError(L("本地目录层级过深或存在循环链接：\(source.path)", "Local folder hierarchy is too deep or contains a symlink cycle: \(source.path)"))
+        }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: source.path, isDirectory: &isDir) else {
+            throw UDFError(L("找不到本地文件：\(source.path)", "Local file not found: \(source.path)"))
+        }
+        let comps = Self.components(path)
+        guard let name = comps.last else { throw UDFError(L("路径无效：\(path)", "Invalid path: \(path)")) }
+        try Self.validateFilename(name)
+        guard CS0.encode(name).count <= 255 else { throw UDFError(L("文件名太长：\(name)", "File name is too long: \(name)")) }
+        let normalizedPath = comps.joined(separator: "/")
+        let parentPath = comps.dropLast().joined(separator: "/")
+        var existingEntry: FID?
+        if depth == 0 {
+            let parent = try resolve(parentPath).fe
+            guard parent.isDirectory else { throw UDFError(L("不是文件夹：\(parentPath)", "Not a folder: \(parentPath)")) }
+            let fids = try readFIDs(parent)
+            existingEntry = fids.first { !$0.isDeleted && !$0.isParent && $0.name.caseInsensitiveCompare(name) == .orderedSame }
+        } else if let parent = try? resolve(parentPath).fe, parent.isDirectory, let fids = try? readFIDs(parent) {
+            existingEntry = fids.first { !$0.isDeleted && !$0.isParent && $0.name.caseInsensitiveCompare(name) == .orderedSame }
+        }
+        var specs: [ImportItemSpec] = []
+        if let existing = existingEntry {
+            if isDir.boolValue && existing.isDirectory {
+                let items = try FileManager.default.contentsOfDirectory(at: source, includingPropertiesForKeys: nil, options: [])
+                for item in items where item.lastPathComponent != ".DS_Store" {
+                    specs += try collectAddSpecs(from: item, to: normalizedPath + "/" + item.lastPathComponent, overwrite: overwrite, depth: depth + 1)
+                }
+                return specs
+            }
+            guard overwrite else { throw UDFError(L("已经存在：\(name)", "Already exists: \(name)")) }
+        }
+        if isDir.boolValue {
+            specs.append(ImportItemSpec(path: normalizedPath, directory: true, overwrite: existingEntry != nil, size: 0))
+            let items = try FileManager.default.contentsOfDirectory(at: source, includingPropertiesForKeys: nil, options: [])
+            for item in items where item.lastPathComponent != ".DS_Store" {
+                specs += try collectAddSpecs(from: item, to: normalizedPath + "/" + item.lastPathComponent, overwrite: overwrite, depth: depth + 1)
+            }
+            return specs
+        }
+        let attrs = try FileManager.default.attributesOfItem(atPath: source.path)
+        let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+        specs.append(ImportItemSpec(path: normalizedPath, directory: false, overwrite: existingEntry != nil, size: size))
+        return specs
+    }
+
+    private func verifyBatchCapacity(_ batches: [[ImportItemSpec]]) throws {
+        if let r = readOnlyReason { throw UDFError(L("无法写入：\(r)", "Can't write: \(r)")) }
+        let nonEmpty = batches.filter { !$0.isEmpty }
+        guard !nonEmpty.isEmpty else { return }
+        let inlineLimit = UInt64(max(0, blockSize - 176))
+        func blocksForData(_ bytes: UInt64) -> UInt64 {
+            bytes == 0 ? 0 : (bytes - 1) / UInt64(blockSize) + 1
+        }
+        func aedBlocks(for dataBlocks: UInt64, longAD: Bool) -> UInt64 {
+            let adSize = UInt64(longAD ? 16 : 8)
+            let maxBlocksPerExtent = UInt64(max(1, 0x3FFF_FFFF / blockSize))
+            let extents = dataBlocks == 0 ? 0 : (dataBlocks - 1) / maxBlocksPerExtent + 1
+            let inEntry = UInt64(max(1, (blockSize - 176) / Int(adSize)))
+            if extents <= inEntry { return 0 }
+            let perAED = UInt64(max(1, (blockSize - 24) / Int(adSize) - 1))
+            let spilled = extents - max(1, inEntry - 1)
+            return (spilled - 1) / perAED + 1
+        }
+        func formatBytes(_ bytes: UInt64) -> String {
+            ByteCountFormatter.string(fromByteCount: Int64(min(bytes, UInt64(Int64.max))), countStyle: .file)
+        }
+
+        if vatRef != nil {
+            let available = UInt64(appendableSectors)
+            let align = UInt64(max(1, device.appendAlignment))
+            let cdLinkGap: UInt64 = device.appendAlignment == 1 ? 7 : 0
+            let flushGap: UInt64 = device.appendAlignment > 1 ? align : 7
+            var projectedVATEntries = UInt64(vat.count)
+            var totalRequired: UInt64 = 0
+            var totalBytes: UInt64 = 0
+            var createdDirs = Set<String>()
+
+            for batch in nonEmpty {
+                var batchDataSectors: UInt64 = 0
+                var batchVirtualBlocks: UInt64 = 0
+                var byParent: [String: [ImportItemSpec]] = [:]
+                for item in batch {
+                    let parent = Self.components(item.path).dropLast().joined(separator: "/")
+                    byParent[parent, default: []].append(item)
+                    if item.directory { createdDirs.insert(Self.components(item.path).joined(separator: "/")) }
+                    batchVirtualBlocks &+= 1
+                    if !item.directory {
+                        totalBytes &+= item.size
+                        if item.size > inlineLimit {
+                            let db = blocksForData(item.size)
+                            let packets = (db + 31) / 32
+                            batchDataSectors &+= db + packets * cdLinkGap
+                            batchVirtualBlocks &+= aedBlocks(for: db, longAD: true)
+                        }
+                    }
+                }
+                for (parentPath, children) in byParent {
+                    let existingLen: UInt64
+                    if !createdDirs.contains(parentPath), let existingDir = try? resolve(parentPath).fe {
+                        batchVirtualBlocks &+= 1
+                        existingLen = existingDir.infoLength
+                    } else {
+                        existingLen = 40
+                    }
+                    let estDirBytes = existingLen + UInt64(children.count) * 96
+                    if estDirBytes > inlineLimit {
+                        let dirSectors = blocksForData(estDirBytes)
+                        batchDataSectors &+= dirSectors * (1 + cdLinkGap)
+                    }
+                }
+                let virtPackets = batchVirtualBlocks == 0 ? 0 : (batchVirtualBlocks + 31) / 32
+                let virtSectors = batchVirtualBlocks + virtPackets * cdLinkGap
+                projectedVATEntries &+= batchVirtualBlocks
+                let vatBytes = UInt64(vatHeader.count) + projectedVATEntries * 4
+                let vatDataBlocks = vatBytes > inlineLimit ? blocksForData(vatBytes) : 0
+                let vatDataSectors = vatDataBlocks + (vatDataBlocks == 0 ? 0 : ((vatDataBlocks + 31) / 32) * cdLinkGap)
+                let vatCommitSectors = vatDataSectors + align + flushGap
+                totalRequired &+= batchDataSectors + virtSectors + vatCommitSectors
+            }
+            let curVATBytes = UInt64(vatHeader.count) + projectedVATEntries * 4
+            let curVATBlocks = curVATBytes > inlineLimit ? blocksForData(curVATBytes) : 0
+            let recoverySectors = curVATBlocks + (curVATBlocks == 0 ? 0 : ((curVATBlocks + 31) / 32) * cdLinkGap) + align + flushGap
+            totalRequired &+= recoverySectors
+
+            guard available >= totalRequired else {
+                let needed = formatBytes(max(totalBytes, totalRequired * UInt64(blockSize)))
+                let avail = formatBytes(available * UInt64(blockSize))
+                throw UDFError(L("光盘空间不足：需要约 \(needed)（含目录与 VAT 预留），当前可用 \(avail)",
+                                 "Not enough space on the disc: about \(needed) needed (including folder and VAT reserve), \(avail) available"))
+            }
+            return
+        }
+
+        guard let bm = bitmap else { throw UDFError(L("无法写入：没有空间位图", "Can't write: there is no space bitmap")) }
+        let available = UInt64(bm.freeCount)
+        var requiredBlocks: UInt64 = 0
+        var reclaimedBlocks: UInt64 = 0
+        var totalBytes: UInt64 = 0
+        var seenReplaced = Set<LBAddr>()
+        var allByParent: [String: [ImportItemSpec]] = [:]
+
+        for batch in nonEmpty {
+            for item in batch {
+                let parent = Self.components(item.path).dropLast().joined(separator: "/")
+                allByParent[parent, default: []].append(item)
+                if item.overwrite, let old = try? resolve(item.path).fe, seenReplaced.insert(old.addr).inserted {
+                    reclaimedBlocks &+= 1 + (old.adType == 3 ? 0 : blocksForData(old.infoLength)) + UInt64(old.aedBlocks.count)
+                }
+                requiredBlocks &+= 1
+                if !item.directory {
+                    totalBytes &+= item.size
+                    if item.size > inlineLimit {
+                        let db = blocksForData(item.size)
+                        requiredBlocks &+= db + aedBlocks(for: db, longAD: false)
+                    }
+                }
+            }
+        }
+        for (parentPath, children) in allByParent {
+            if let existingDir = try? resolve(parentPath).fe {
+                let oldBlocks = existingDir.adType == 3 ? 0 : blocksForData(existingDir.infoLength)
+                let addedCount = children.filter { !$0.overwrite }.count
+                let estBytes = existingDir.infoLength + UInt64(addedCount) * 80
+                let newBlocks = estBytes > inlineLimit ? blocksForData(estBytes) : 0
+                if newBlocks > oldBlocks { requiredBlocks &+= newBlocks - oldBlocks }
+            } else {
+                let estBytes = 40 + UInt64(children.count) * 80
+                if estBytes > inlineLimit { requiredBlocks &+= blocksForData(estBytes) }
+            }
+        }
+        guard available + reclaimedBlocks >= requiredBlocks else {
+            let netBlocks = requiredBlocks - min(requiredBlocks, reclaimedBlocks)
+            let needed = formatBytes(max(totalBytes, netBlocks * UInt64(blockSize)))
+            let avail = formatBytes(available * UInt64(blockSize))
+            throw UDFError(L("光盘空间不足：需要约 \(needed)，当前可用 \(avail)",
+                             "Not enough space on the disc: about \(needed) needed, \(avail) available"))
+        }
+    }
+
+    /// Checks whether all planned import groups fit on the disc before writing the first item.
+    public func checkImportCapacity(_ groups: [DiscImportGroup]) throws {
+        let batches = groups.map { group in
+            group.steps.map { ImportItemSpec(path: $0.path, directory: $0.directory, overwrite: $0.overwrite, size: $0.size) }
+        }
+        try verifyBatchCapacity(batches)
+    }
+
     /// Creates a folder. Intermediate folders must exist.
     public func makeDirectory(_ path: String) throws {
         try transaction { try makeDirectoryInTransaction(path) }
@@ -514,15 +760,16 @@ extension UDFVolume {
 
     private func makeDirectoryInTransaction(_ path: String) throws {
         let (parent, name, _) = try parentAndName(path)
-        var fids = try readFIDs(parent)
-        if fids.contains(where: { !$0.isDeleted && !$0.isParent && $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+        let parentState = try stageDirectory(parent)
+        if parentState.fids.contains(where: { !$0.isDeleted && !$0.isParent && $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
             throw UDFError(L("已经存在：\(name)", "Already exists: \(name)"))
         }
-        try addDirectory(name: name, parent: parent, fids: &fids, now: Date())
+        try addDirectory(name: name, parentState: parentState, now: Date())
     }
 
     @discardableResult
-    private func addDirectory(name: String, parent: FileEntry, fids: inout [FID], now: Date) throws -> FileEntry {
+    private func addDirectory(name: String, parentState: StagedDirectory, now: Date) throws -> FileEntry {
+        let parent = parentState.fe
         let icb = try allocate(1, near: parent.addr.block)[0].location
         let dir = newFileEntry(at: icb, directory: true, now: now, modified: nil)
         dir.adType = 3
@@ -530,11 +777,14 @@ extension UDFVolume {
                             icb: FID.longAD(block: parent.addr.block, partition: parent.addr.partition,
                                             length: UInt32(blockSize), uniqueID: UInt32(truncatingIfNeeded: parent.uniqueID)),
                             nameRaw: [])
-        try writeDirectory(dir, [parentFID], now: now)
-        fids = fids.filter { !$0.isDeleted }
-        fids.append(try childFID(name: name, fe: dir, directory: true))
+        let dirState = StagedDirectory(fe: dir, fids: [parentFID])
+        dirState.markDirty(now: now)
+        stagedDirectories[icb] = dirState
+        if !stagedDirectoryOrder.contains(icb) { stagedDirectoryOrder.append(icb) }
+        parentState.fids = parentState.fids.filter { !$0.isDeleted }
+        parentState.fids.append(try childFID(name: name, fe: dir, directory: true))
         parent.linkCount += 1
-        try writeDirectory(parent, fids, now: now)
+        parentState.markDirty(now: now)
         adjustCounts(dirs: 1)
         return dir
     }
@@ -542,6 +792,9 @@ extension UDFVolume {
     /// Copies a local file or folder onto the disc as `path`.
     public func add(from source: URL, to path: String, overwrite: Bool = false,
                     progress: ((UInt64) -> Void)? = nil) throws {
+        if let r = readOnlyReason { throw UDFError(L("无法写入：\(r)", "Can't write: \(r)")) }
+        let specs = try collectAddSpecs(from: source, to: path, overwrite: overwrite)
+        try verifyBatchCapacity([specs])
         try transaction {
             var done: UInt64 = 0
             try addItem(from: source, to: path, overwrite: overwrite) { n in done += n; progress?(done) }
@@ -551,6 +804,7 @@ extension UDFVolume {
     /// Commit one selected top-level item, including its planned descendants, in one transaction.
     public func applyImport(_ group: DiscImportGroup, progress: ((UInt64) -> Void)? = nil) throws {
         try group.validateSources()
+        try checkImportCapacity([group])
         try transaction {
             var done: UInt64 = 0
             for step in group.steps {
@@ -570,35 +824,35 @@ extension UDFVolume {
             throw UDFError(L("找不到本地文件：\(source.path)", "Local file not found: \(source.path)"))
         }
         let (parent, name, _) = try parentAndName(path)
-        var fids = try readFIDs(parent)
+        let parentState = try stageDirectory(parent)
         let now = Date()
-        let index = fids.firstIndex { !$0.isDeleted && !$0.isParent && $0.name.caseInsensitiveCompare(name) == .orderedSame }
+        let index = parentState.fids.firstIndex { !$0.isDeleted && !$0.isParent && $0.name.caseInsensitiveCompare(name) == .orderedSame }
         if plannedFile {
             guard !isDir.boolValue, (index != nil) == overwrite,
-                  index.map({ !fids[$0].isDirectory }) ?? true else {
+                  index.map({ !parentState.fids[$0].isDirectory }) ?? true else {
                 throw UDFError(L("源文件或目标已发生变化：\(path)", "The source file or destination has changed: \(path)"))
             }
         }
         if let i = index {
-            let existing = fids[i]
+            let existing = parentState.fids[i]
             if isDir.boolValue && existing.isDirectory {
                 // Merge into the existing folder.
                 try addContents(of: source, into: path, overwrite: overwrite, progress: progress)
                 return
             }
             guard overwrite else { throw UDFError(L("已经存在：\(name)", "Already exists: \(name)")) }
-            try removeItem(existing, from: parent, fids: &fids, now: now)
-            try writeDirectory(parent, fids, now: now)
+            try removeItem(existing, from: parentState.fe, fids: &parentState.fids, now: now)
+            parentState.markDirty(now: now)
         }
         if isDir.boolValue {
-            try addDirectory(name: name, parent: parent, fids: &fids, now: now)
+            try addDirectory(name: name, parentState: parentState, now: now)
             try addContents(of: source, into: path, overwrite: overwrite, progress: progress)
             return
         }
         let fe = try writeNewFile(from: source, near: parent.addr.block, now: now, plannedFile: plannedFile, progress: progress)
-        fids = fids.filter { !$0.isDeleted }
-        fids.append(try childFID(name: name, fe: fe, directory: false))
-        try writeDirectory(parent, fids, now: now)
+        parentState.fids = parentState.fids.filter { !$0.isDeleted }
+        parentState.fids.append(try childFID(name: name, fe: fe, directory: false))
+        parentState.markDirty(now: now)
         adjustCounts(files: 1)
     }
 
@@ -679,29 +933,41 @@ extension UDFVolume {
 
     /// Deletes a file, or a folder with everything in it.
     public func remove(_ path: String) throws {
+        try transaction { try removeInTransaction(path, now: Date()) }
+    }
+
+    /// Deletes multiple files or folders in a single transaction, rewriting each affected parent once.
+    public func removeAll(_ paths: [String]) throws {
+        guard !paths.isEmpty else { return }
         try transaction {
-            let (parent, name, _) = try parentAndName(path)
-            var fids = try readFIDs(parent)
-            guard let f = fids.first(where: { !$0.isDeleted && !$0.isParent && $0.name == name })
-                    ?? fids.first(where: { !$0.isDeleted && !$0.isParent && $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
-                throw UDFError(L("找不到：\(path)", "Not found: \(path)"))
-            }
             let now = Date()
-            try removeItem(f, from: parent, fids: &fids, now: now)
-            try writeDirectory(parent, fids, now: now)
+            for path in paths { try removeInTransaction(path, now: now) }
         }
     }
 
-    /// Removes `fid` from `fids` (caller rewrites the parent) and frees its blocks.
+    private func removeInTransaction(_ path: String, now: Date) throws {
+        let (parent, name, _) = try parentAndName(path)
+        let parentState = try stageDirectory(parent)
+        guard let f = parentState.fids.first(where: { !$0.isDeleted && !$0.isParent && $0.name == name })
+                ?? parentState.fids.first(where: { !$0.isDeleted && !$0.isParent && $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
+            throw UDFError(L("找不到：\(path)", "Not found: \(path)"))
+        }
+        try removeItem(f, from: parentState.fe, fids: &parentState.fids, now: now)
+        parentState.markDirty(now: now)
+    }
+
+    /// Removes `fid` from `fids` (caller marks parent dirty) and frees its blocks.
     private func removeItem(_ fid: FID, from parent: FileEntry, fids: inout [FID], now: Date) throws {
-        let fe = try loadFileEntry(fid.icbAddr)
+        let fe = try currentFileEntry(fid.icbAddr)
         if fe.isDirectory {
-            var children = try readFIDs(fe)
+            var children = try currentFIDs(fe)
             for c in children where !c.isDeleted && !c.isParent {
                 try removeItem(c, from: fe, fids: &children, now: now)
             }
             parent.linkCount = parent.linkCount > 1 ? parent.linkCount - 1 : 1
             adjustCounts(dirs: -1)
+            stagedDirectories[fe.addr] = nil
+            stagedDirectoryOrder.removeAll { $0 == fe.addr }
         } else {
             adjustCounts(files: -1)
         }
@@ -719,10 +985,14 @@ extension UDFVolume {
     /// Re-reads a file from the disc (bypassing nothing but the drive) and compares it with a local copy.
     public func verify(_ path: String, against source: URL) throws -> Bool {
         cache.discard()
+        return try verifyUncached(path, against: source)
+    }
+
+    func verifyUncached(_ path: String, against source: URL) throws -> Bool {
         let fe = try resolve(path).fe
         if fe.isDirectory {
             for e in try list(path) {
-                if !(try verify(e.path, against: source.appendingPathComponent(e.name))) { return false }
+                if !(try verifyUncached(e.path, against: source.appendingPathComponent(e.name))) { return false }
             }
             return true
         }

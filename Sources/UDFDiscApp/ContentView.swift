@@ -150,8 +150,11 @@ struct Detail: View {
                 .disabled(!model.canRepairDirectory)
             Button(L("取消", "Cancel"), role: .cancel) {}
         } message: {
-            Text(L("请先把光盘上的文件导出备份。修复会向光盘追加当前目录信息，保持原有文件内容，并占用少量剩余空间。",
-                   "Export and back up the files on this disc first. Repair appends information for the current folder, keeps the existing file contents, and uses a small amount of remaining space."))
+            Text(model.info?.isWriteOnce == true
+                 ? L("请先把光盘上的文件导出备份。修复会向光盘追加当前目录信息，保持原有文件内容，并占用少量剩余空间。",
+                     "Export and back up the files on this disc first. Repair appends information for the current folder, keeps the existing file contents, and uses a small amount of remaining space.")
+                 : L("请先把光盘上的文件导出备份。修复会按规范重写当前目录信息，保持原有文件内容不变。",
+                     "Export and back up the files on this disc first. Repair rewrites the current folder's entries to match the standard while keeping all file contents unchanged."))
         }
     }
 

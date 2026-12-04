@@ -118,19 +118,29 @@ extension UDFVolume {
 
     // MARK: Paths
 
+    func currentFileEntry(_ addr: LBAddr) throws -> FileEntry {
+        if let staged = stagedDirectories[addr] { return staged.fe }
+        return try loadFileEntry(addr)
+    }
+
+    func currentFIDs(_ dir: FileEntry) throws -> [FID] {
+        if let staged = stagedDirectories[dir.addr] { return staged.fids }
+        return try readFIDs(dir)
+    }
+
     static func components(_ path: String) -> [String] {
         path.split(separator: "/").map(String.init).filter { !$0.isEmpty && $0 != "." }
     }
 
     func resolve(_ path: String) throws -> (fe: FileEntry, fid: FID?) {
-        var cur = try loadFileEntry(rootICB)
+        var cur = try currentFileEntry(rootICB)
         var curFID: FID?
         for name in Self.components(path) {
-            let fids = try readFIDs(cur).filter { !$0.isDeleted && !$0.isParent }
+            let fids = try currentFIDs(cur).filter { !$0.isDeleted && !$0.isParent }
             guard let f = fids.first(where: { $0.name == name }) ?? fids.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
                 throw UDFError(L("找不到：\(path)", "Not found: \(path)"))
             }
-            cur = try loadFileEntry(f.icbAddr)
+            cur = try currentFileEntry(f.icbAddr)
             curFID = f
         }
         return (cur, curFID)
@@ -142,8 +152,8 @@ extension UDFVolume {
         let dir = try resolve(path).fe
         guard dir.isDirectory else { throw UDFError(L("不是文件夹：\(path)", "Not a folder: \(path)")) }
         let base = Self.components(path).joined(separator: "/")
-        return try readFIDs(dir).filter { !$0.isDeleted && !$0.isParent }.map { f in
-            let fe = try? loadFileEntry(f.icbAddr)
+        return try currentFIDs(dir).filter { !$0.isDeleted && !$0.isParent }.map { f in
+            let fe = try? currentFileEntry(f.icbAddr)
             // Ordinary damaged children remain visible, but a failed identity
             // check invalidates the entire session and must not become size=0.
             try requireTrustedReadSession()
@@ -165,23 +175,7 @@ extension UDFVolume {
     /// Copies a file (or a whole folder) from the disc to `destination`.
     public func export(_ path: String, to destination: URL, progress: ((UInt64) -> Void)? = nil) throws {
         let fe = try resolve(path).fe
-        if fe.isDirectory {
-            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
-            for e in try list(path) {
-                try export(e.path, to: destination.appendingPathComponent(e.name), progress: progress)
-            }
-            return
-        }
-        FileManager.default.createFile(atPath: destination.path, contents: nil)
-        guard let h = FileHandle(forWritingAtPath: destination.path) else { throw UDFError(L("无法写入 \(destination.path)", "Can't write \(destination.path)")) }
-        defer { try? h.close() }
-        var done: UInt64 = 0
-        try readData(fe) { chunk in
-            try h.write(contentsOf: Data(chunk))
-            done += UInt64(chunk.count)
-            progress?(done)
-        }
-        if let m = fe.modified { try? FileManager.default.setAttributes([.modificationDate: m], ofItemAtPath: destination.path) }
+        try exportAtomically(fe, to: destination, progress: progress)
     }
 
     public var totalBytes: UInt64 {

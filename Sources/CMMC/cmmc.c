@@ -29,6 +29,11 @@ static CFMutableDictionaryRef authoring_matching(void) {
         &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
     CFMutableDictionaryRef props = CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
         &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    if (!match || !props) {
+        if (match) CFRelease(match);
+        if (props) CFRelease(props);
+        return NULL;
+    }
     CFDictionarySetValue(props, CFSTR(kIOPropertySCSITaskDeviceCategory), CFSTR(kIOPropertySCSITaskAuthoringDevice));
     CFDictionarySetValue(match, CFSTR(kIOPropertyMatchKey), props);
     CFRelease(props);
@@ -36,8 +41,11 @@ static CFMutableDictionaryRef authoring_matching(void) {
 }
 
 int cmmc_list(cmmc_drive_info *out, int max) {
+    if (!out || max <= 0) return 0;
+    CFMutableDictionaryRef matching = authoring_matching();
+    if (!matching) return 0;
     io_iterator_t it = 0;
-    if (IOServiceGetMatchingServices(kIOMainPortDefault, authoring_matching(), &it) != KERN_SUCCESS) return 0;
+    if (IOServiceGetMatchingServices(kIOMainPortDefault, matching, &it) != KERN_SUCCESS) return 0;
     int n = 0;
     io_service_t s;
     while ((s = IOIteratorNext(it))) {
@@ -102,6 +110,7 @@ int cmmc_execute(cmmc_drive *d, const uint8_t *cdb, uint8_t cdb_len,
                  uint8_t *sense_key, uint8_t *asc, uint8_t *ascq, uint64_t *transferred,
                  int32_t *ioreturn) {
     *sense_key = 0; *asc = 0; *ascq = 0; *transferred = 0; *ioreturn = 0;
+    if (!d || !d->dev || !cdb || cdb_len == 0 || cdb_len > 16) { *ioreturn = kIOReturnBadArgument; return -1; }
     SCSITaskInterface **task = (*d->dev)->CreateSCSITask(d->dev);
     if (!task) { *ioreturn = kIOReturnNoMemory; return -1; }
     UInt8 c[16] = {0};

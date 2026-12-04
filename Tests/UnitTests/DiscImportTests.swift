@@ -1,6 +1,7 @@
 import Foundation
 @testable import UDFKit
 
+@MainActor
 func runDiscImportTests() async {
     let name = "导入计划：重名、合并和取消，在 DVD-R 镜像写入前解决整批冲突"
     current = name
@@ -9,6 +10,7 @@ func runDiscImportTests() async {
     if failed.count == before { passed += 1; print("  ✓ \(name)") } else { print("  ✗ \(name)") }
 }
 
+@MainActor
 private func exerciseDiscImport() async throws {
     let fm = FileManager.default
     let fixtures = work.appendingPathComponent("import-input")
@@ -100,4 +102,26 @@ private func exerciseDiscImport() async throws {
         _ = try await DiscImportPlanner.plan([fixtures.appendingPathComponent("fresh")], into: "", list: volume.list) { _ in .merge }
         expect(false, "符号链接在写盘前报错")
     } catch {}
+
+    // Multi-group preflight capacity check: when group 1 fits alone but groups 1..3
+    // together exceed remaining space, checkImportCapacity must reject the whole batch
+    // before writing group 1 onto a write-once disc.
+    let capURL = try writeOnceImage("import-batch-capacity.img")
+    let capDevice = CapacityLimitedImage(try ImageDevice(url: capURL, writable: true, sequential: true,
+                                                         linkBlocks: 16, appendAlignment: 16, capacityMB: 64),
+                                         remaining: 150) // ~300 KB: enough for one 100 KB file, not three
+    defer { capDevice.close() }
+    let capVolume = try UDFVolume.open(capDevice)
+    let chunkPayload = String(repeating: "A", count: 100_000)
+    let b1 = try file("batch-cap/part1.bin", chunkPayload)
+    let b2 = try file("batch-cap/part2.bin", chunkPayload)
+    let b3 = try file("batch-cap/part3.bin", chunkPayload)
+    let batchPlan = try await DiscImportPlanner.plan([b1, b2, b3], into: "", list: capVolume.list) { _ in .cancel } ?? []
+    expect(batchPlan.count == 3)
+    expectThrows({ try capVolume.checkImportCapacity(batchPlan) }, "整批超容量须在第 1 项写入前拒绝")
+    expect(capDevice.writeAttempts == 0, "容量预检失败不得向盘面写入任何扇区")
+    let singlePlan = Array(batchPlan.prefix(1))
+    try capVolume.checkImportCapacity(singlePlan)
+    try capVolume.applyImport(singlePlan[0])
+    expect(try capVolume.verifyImport(singlePlan[0]))
 }

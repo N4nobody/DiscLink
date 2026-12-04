@@ -180,7 +180,7 @@ extension UDFVolume {
         for step in group.steps {
             if step.directory {
                 guard try resolve(step.path).fe.isDirectory else { return false }
-            } else if !(try verify(step.path, against: step.source)) { return false }
+            } else if !(try verifyUncached(step.path, against: step.source)) { return false }
         }
         return true
     }

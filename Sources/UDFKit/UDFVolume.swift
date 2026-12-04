@@ -27,6 +27,9 @@ public final class UDFVolume {
     var vatICBSector: UInt32 = 0
     /// Virtual blocks written in the current transaction, appended at commit.
     var staged: [UInt32: [UInt8]] = [:]
+    /// Directories modified or created in the current transaction, written once before commit.
+    var stagedDirectories: [LBAddr: StagedDirectory] = [:]
+    var stagedDirectoryOrder: [LBAddr] = []
     var nextUnique: UInt64 = 16
     var transactionInProgress = false
     var mediumDescriptors: [[UInt8]] = []
@@ -292,7 +295,11 @@ public final class UDFVolume {
             throw UDFError(L("虚拟分区缺少对应的物理分区", "The virtual partition has no matching physical partition"))
         }
         physRef = UInt16(p)
-        let start = maps[p].partition.start
+        let physPartition = maps[p].partition
+        if let img = device as? ImageDevice {
+            img.adoptPartitionCapacity(endSector: UInt64(physPartition.start) + UInt64(physPartition.length))
+        }
+        let start = physPartition.start
         // The VAT's file entry is the last thing recorded; CD-R link blocks or an interrupted
         // write can leave a few sectors after it, so scan backwards.
         // Read one sector at a time straight from the device: a batched read fails as a whole if

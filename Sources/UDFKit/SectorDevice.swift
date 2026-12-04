@@ -63,14 +63,15 @@ public final class ImageDevice: SectorDevice {
     public let packetSectors: Int
     public let packetBase: UInt32 = 0
     public let isSequential: Bool
-    public let capacitySectors: UInt32
+    public private(set) var capacitySectors: UInt32
     public let appendAlignment: Int
     let linkBlocks: Int
     let strictPackets: Bool
+    private let hasExplicitCapacity: Bool
     private let handle: FileHandle
 
     public init(url: URL, writable: Bool, sectorSize: Int = 2048, simulatePacket: Int = 1, strictPackets: Bool = false,
-                sequential: Bool = false, linkBlocks: Int = 0, appendAlignment: Int = 1, capacityMB: Int = 700) throws {
+                sequential: Bool = false, linkBlocks: Int = 0, appendAlignment: Int = 1, capacityMB: Int? = nil) throws {
         let size = (try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
         guard size >= Int64(sectorSize) * 257 else { throw UDFError(L("镜像文件太小，不是有效的 UDF 光盘镜像", "The image file is too small to be a UDF disc image")) }
         if writable {
@@ -82,14 +83,29 @@ public final class ImageDevice: SectorDevice {
         }
         label = url.lastPathComponent
         self.sectorSize = sectorSize
-        sectorCount = UInt32(size / Int64(sectorSize))
+        let currentSectors = UInt32(min(UInt64(size / Int64(sectorSize)), UInt64(UInt32.max)))
+        sectorCount = currentSectors
         readOnlyReason = writable ? nil : L("以只读方式打开", "Opened read-only")
         packetSectors = sequential ? 1 : max(1, simulatePacket)
         self.strictPackets = strictPackets
         isSequential = sequential
         self.linkBlocks = linkBlocks
         self.appendAlignment = max(1, appendAlignment)
-        capacitySectors = UInt32(capacityMB * 1024 * 1024 / sectorSize)
+        if let capacityMB {
+            hasExplicitCapacity = true
+            let requested = UInt64(max(0, capacityMB)) * 1024 * 1024 / UInt64(sectorSize)
+            capacitySectors = UInt32(min(requested, UInt64(UInt32.max)))
+        } else {
+            hasExplicitCapacity = false
+            let defaultSectors = UInt64(700) * 1024 * 1024 / UInt64(sectorSize)
+            capacitySectors = max(currentSectors, UInt32(defaultSectors))
+        }
+    }
+
+    func adoptPartitionCapacity(endSector: UInt64) {
+        guard !hasExplicitCapacity else { return }
+        let clamped = UInt32(min(endSector, UInt64(UInt32.max)))
+        capacitySectors = max(sectorCount, clamped)
     }
 
     public func nextWritableAddress() throws -> UInt32 {
@@ -160,7 +176,8 @@ public final class PacketCache {
     let readUnit: Int
     private var dirty: [UInt32: [UInt8]] = [:]        // packet index -> packet bytes
     private var clean: [UInt32: [UInt8]] = [:]        // read cache, keyed by read-unit index
-    private var cleanOrder: [UInt32] = []
+    private var cleanAccess: [UInt32: UInt64] = [:]
+    private var accessCounter: UInt64 = 0
     private var badUnits = Set<UInt32>()
     private let cleanLimit = 256
 
@@ -216,6 +233,8 @@ public final class PacketCache {
             let chunk: [UInt8]
             if let c = clean[unit] {
                 chunk = c
+                accessCounter &+= 1
+                cleanAccess[unit] = accessCounter
             } else {
                 let avail = Int(min(UInt32(readUnit), device.sectorCount - min(unitStart, device.sectorCount)))
                 guard avail > 0 else { throw UDFError(L("读取越界：扇区 \(cur)", "Read past the end: sector \(cur)")) }
@@ -236,7 +255,7 @@ public final class PacketCache {
             let unitLen = chunk.count / ss
             if off >= unitLen {   // cached before the (write-once) disc grew
                 clean[unit] = nil
-                cleanOrder.removeAll { $0 == unit }
+                cleanAccess[unit] = nil
                 guard cur < device.sectorCount else { throw UDFError(L("读取越界：扇区 \(cur)", "Read past the end: sector \(cur)")) }
                 continue
             }
@@ -255,20 +274,22 @@ public final class PacketCache {
     }
 
     private func remember(_ unit: UInt32, _ data: [UInt8]) {
-        if clean[unit] == nil { cleanOrder.append(unit) }
         clean[unit] = data
-        if cleanOrder.count > cleanLimit {
-            let drop = cleanOrder.removeFirst()
-            clean[drop] = nil
+        accessCounter &+= 1
+        cleanAccess[unit] = accessCounter
+        if clean.count > cleanLimit, let oldest = cleanAccess.min(by: { $0.value < $1.value })?.key {
+            clean[oldest] = nil
+            cleanAccess[oldest] = nil
         }
     }
 
     private func invalidateClean(_ lba: UInt32, count: Int) {
+        guard count > 0 else { return }
         let first = lba / UInt32(readUnit)
-        let last = (lba + UInt32(count) - 1) / UInt32(readUnit)
+        let last = (lba + UInt32(count - 1)) / UInt32(readUnit)
         for u in first ... last where clean[u] != nil {
             clean[u] = nil
-            cleanOrder.removeAll { $0 == u }
+            cleanAccess[u] = nil
         }
     }
 
@@ -352,6 +373,6 @@ public final class PacketCache {
     func discardReadCache() {
         badUnits.removeAll()
         clean.removeAll()
-        cleanOrder.removeAll()
+        cleanAccess.removeAll()
     }
 }

@@ -127,7 +127,7 @@ final class AppModel: ObservableObject {
     }
 
     var canWrite: Bool { info != nil && info?.readOnlyReason == nil && busy == nil && !preparingImport && pendingWrite == nil }
-    var canRepairDirectory: Bool { canWrite && info?.isWriteOnce == true }
+    var canRepairDirectory: Bool { canWrite }
     var pathComponents: [String] { path.split(separator: "/").map(String.init) }
 
     func refreshDrives() {
@@ -514,6 +514,12 @@ final class AppModel: ObservableObject {
                       refreshFailureMessage: L("所选项目已写入并通过校验，但目录列表刷新失败。不要重复添加；请关闭并重新打开光盘，检查已写入的项目。",
                                                "The selected items were written and verified, but the folder list could not be refreshed. Do not add them again; close and reopen the disc to check the written items.")) { v, progress in
             try DiscImportPlanner.validateSources(groups)
+            do {
+                try v.checkImportCapacity(groups)
+            } catch {
+                throw OperationFailure(title: L("空间不足，未开始写入", "Not Enough Space — Nothing Was Written"),
+                                       message: error.localizedDescription)
+            }
             var done: UInt64 = 0
             for (index, group) in groups.enumerated() {
                 let name = (group.target as NSString).lastPathComponent
@@ -593,7 +599,7 @@ final class AppModel: ObservableObject {
         guardWrite { [self] in
             Task {
                 await self.perform(L("正在删除…", "Deleting…")) { v, _ in
-                    for e in items { try v.remove(e.path) }
+                    try v.removeAll(items.map(\.path))
                 }
             }
         }

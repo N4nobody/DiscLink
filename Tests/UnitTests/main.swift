@@ -957,6 +957,251 @@ test("排序：按种类") {
            == ["notes.txt", "report.pdf", "scan.pdf", "photo.jpg"], "降序时同种类仍按名称 A→Z")
 }
 
+test("包缓存：LRU 淘汰保留高频访问的元数据单元") {
+    let url = blankFile("lru.img", sectors: 4500) // > 256 * 16 sectors
+    var raw = Data(capacity: 4500 * 2048)
+    for s in 0 ..< 4500 { raw.append(Data(repeating: UInt8(truncatingIfNeeded: s), count: 2048)) }
+    try raw.write(to: url)
+    let dev = FaultyReadImage(try ImageDevice(url: url, writable: false))
+    defer { dev.close() }
+    let cache = PacketCache(dev)
+    // Prime unit 0 (metadata), then fill 255 sequential units (1 ... 255).
+    for unit in 0 ..< 256 { _ = try cache.read(UInt32(unit * 16), count: 1) }
+    // Touch unit 0 again so unit 1 becomes the least recently used.
+    _ = try cache.read(0, count: 1)
+    // Reading unit 256 evicts one entry from the 256-unit cache.
+    _ = try cache.read(256 * 16, count: 1)
+    dev.requests.removeAll()
+    _ = try cache.read(0, count: 1)
+    expect(dev.requests.isEmpty, "高频访问的单元 0 应留在缓存中，不触发设备读取")
+    _ = try cache.read(16, count: 1)
+    expect(!dev.requests.isEmpty, "最久未访问的单元 1 应被淘汰并在读取时重新访问设备")
+}
+
+test("一次性目录与多选删除：整批文件夹仅落盘一次目录，批量删除合并提交单次 VAT") {
+    let url = try writeOnceImage("coalesce-dir.img")
+    let folder = work.appendingPathComponent("coalesce-src")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    for i in 1 ... 80 {
+        let name = String(format: "item_%03d_long_filename.txt", i)
+        try Data("payload-\(i)".utf8).write(to: folder.appendingPathComponent(name))
+    }
+    let dev = try ImageDevice(url: url, writable: true, sequential: true, linkBlocks: 7, appendAlignment: 1, capacityMB: 64)
+    defer { dev.close() }
+    let v = try UDFVolume.open(dev)
+    let startNWA = try dev.nextWritableAddress()
+    try v.add(from: folder, to: "/batch")
+    let afterAddNWA = try dev.nextWritableAddress()
+    // 80 inline files + 2 directory ICBs (~3 packets) + 1 multi-block directory (~3 sectors * 8) + VAT:
+    // coalescing uses ~130 sectors; rewriting the multi-block directory per file used > 1,200 sectors.
+    expect(afterAddNWA - startNWA < 220, "整批导入目录只能落盘一次，实际消耗 \(afterAddNWA - startNWA) 扇区")
+    expect(try v.verify("/batch", against: folder))
+    expect(try v.check().isClean)
+
+    let toDelete = (1 ... 40).map { String(format: "/batch/item_%03d_long_filename.txt", $0) }
+    let beforeRemoveNWA = try dev.nextWritableAddress()
+    try v.removeAll(toDelete)
+    let afterRemoveNWA = try dev.nextWritableAddress()
+    expect(afterRemoveNWA - beforeRemoveNWA < 50, "批量删除应在单事务内合并提交一次目录和 VAT，实际消耗 \(afterRemoveNWA - beforeRemoveNWA) 扇区")
+    expect(try v.list("/batch").count == 40 && v.check().isClean)
+}
+
+test("可擦写目录：4/8/12 字节跨块标签对齐、编辑后清理旧填充与旧布局修复") {
+    let url = blankFile("rw-dir-boundary.img", sectors: 20_000)
+    try run("/sbin/newfs_udf", ["-r", "2.01", "-v", "RWDIR", url.path])
+    let src = work.appendingPathComponent("rw-boundary.txt")
+    let payload = Array("rewritable boundary payload".utf8)
+    try Data(payload).write(to: src)
+    let v = try UDFVolume.open(ImageDevice(url: url, writable: true, simulatePacket: 16, strictPackets: true))
+    for tail in [12, 8, 4] {
+        let path = "/edge\(tail)"
+        try v.makeDirectory(path)
+        let parentSize = try v.readFIDs(v.resolve(path).fe).reduce(0) { $0 + $1.size }
+        let names = boundaryNames(parentSize: parentSize, tail: tail)
+        for filename in names { try v.add(from: src, to: path + "/" + filename) }
+        let dir = try v.resolve(path).fe
+        let data = try v.readAll(dir)
+        var offset = 0
+        var sawPadding = false
+        while offset + 38 <= data.count {
+            let length = (38 + Int(data[offset + 19]) + Int(data.u16(offset + 36)) + 3) & ~3
+            expect(offset % 2048 <= 2048 - 16, "可擦写目录 FID Tag 在偏移 \(offset) 跨块")
+            expect(Tag.parse(data, at: offset)?.identifier == TagID.fileIdentifier.rawValue)
+            if Int(data.u16(offset + 36)) >= 32 { sawPadding = true }
+            offset += length
+        }
+        expect(sawPadding && offset == data.count)
+    }
+    expect(try v.check().isClean)
+
+    // Construct an unpadded cross-block layout in /edge8 (tag at 2040), verify check catches it & repair fixes it.
+    let legacyDir = try v.resolve("/edge8").fe
+    var unpadded = try v.readFIDs(legacyDir)
+    for i in unpadded.indices { unpadded[i].implUse = [] }
+    let unpaddedLen = unpadded.reduce(0) { $0 + $1.size }
+    expect(unpaddedLen == 2108, "未填充目录长度应为 2040 + 68 = 2108：\(unpaddedLen)")
+    try v.transaction {
+        var raw = [UInt8](repeating: 0, count: 4096)
+        var o = 0
+        let b0 = legacyDir.extents[0].location.block
+        let b1 = legacyDir.extents[0].length > 2048 ? b0 + 1 : legacyDir.extents[1].location.block
+        for f in unpadded {
+            raw.put16(o + 16, f.version)
+            raw[o + 18] = f.characteristics
+            raw[o + 19] = UInt8(f.nameRaw.count)
+            raw.putBytes(o + 20, f.icb)
+            raw.put16(o + 36, 0)
+            raw.putBytes(o + 38, f.nameRaw)
+            Tag.write(into: &raw, at: o, id: .fileIdentifier, version: v.tagVersion, serial: v.tagSerial,
+                      location: o < 2048 ? b0 : b1, length: f.size)
+            o += f.size
+        }
+        try v.writeBlocks(LBAddr(block: b0, partition: legacyDir.addr.partition), Array(raw[0 ..< 2048]))
+        try v.writeBlocks(LBAddr(block: b1, partition: legacyDir.addr.partition), Array(raw[2048 ..< 4096]))
+        legacyDir.infoLength = UInt64(unpaddedLen)
+        legacyDir.extents = [
+            Extent(length: 2048, kind: .recorded, location: LBAddr(block: b0, partition: legacyDir.addr.partition)),
+            Extent(length: UInt32(unpaddedLen - 2048), kind: .recorded, location: LBAddr(block: b1, partition: legacyDir.addr.partition)),
+        ]
+        try v.writeFileEntry(legacyDir)
+    }
+    expect(try !v.check().isClean, "可擦写盘一致性检查也必须报告跨块 FID 标签")
+    try v.repairDirectoryLayout("/edge8")
+    expect(try v.check().isClean)
+
+    // Deleting an earlier file in /edge12 shifts the padded entry away from the boundary; our padding must be stripped.
+    let firstChild = try v.list("/edge12").first { $0.name.hasPrefix("f000_") }!.path
+    try v.remove(firstChild)
+    let strippedFIDs = try v.readFIDs(v.resolve("/edge12").fe)
+    expect(strippedFIDs.allSatisfy { $0.implUse.isEmpty }, "远离扇区边界后应自动清除早先添加的对齐填充")
+    v.device.close()
+    try run("/sbin/fsck_udf", ["-n", url.path])
+}
+
+test("容量预检：一次性盘文件夹超额零写入拦截，可擦写盘同名覆盖计入旧文件释放空间") {
+    // 1. Write-once multi-file folder preflight: 3 files would fit individually, 4 together overflow.
+    let woURL = try writeOnceImage("preflight-wo.img")
+    let beforeWO = try Data(contentsOf: woURL)
+    let folder = work.appendingPathComponent("preflight-folder")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    for i in 1 ... 4 {
+        try Data(repeating: UInt8(i), count: 80_000).write(to: folder.appendingPathComponent("part\(i).bin"))
+    }
+    let woDev = CapacityLimitedImage(try ImageDevice(url: woURL, writable: true, sequential: true,
+                                                     linkBlocks: 16, appendAlignment: 16, capacityMB: 64),
+                                     remaining: 150) // ~300 KB < 320 KB folder
+    let woVol = try UDFVolume.open(woDev)
+    expectThrows({ try woVol.add(from: folder, to: "/too-big") }, "整夹超额须在写前拦截")
+    expect(woDev.writeAttempts == 0, "一次性盘文件夹超额不能写入前半截文件")
+    woDev.close()
+    expect(try Data(contentsOf: woURL) == beforeWO)
+
+    // 2. Rewritable overwrite credit: replacing a 2.5 MB file with another 2.5 MB file on a 4 MB volume.
+    let rwURL = blankFile("preflight-rw.img", sectors: 2_000)
+    try run("/sbin/newfs_udf", ["-r", "2.01", "-v", "RWCAP", rwURL.path])
+    let f1 = work.appendingPathComponent("rw-25a.bin")
+    let f2 = work.appendingPathComponent("rw-25b.bin")
+    try Data(repeating: 0x11, count: 2_500_000).write(to: f1)
+    try Data(repeating: 0x22, count: 2_500_000).write(to: f2)
+    let rwVol = try UDFVolume.open(ImageDevice(url: rwURL, writable: true))
+    try rwVol.add(from: f1, to: "/video.bin")
+    expect(rwVol.freeBytes < 2_500_000, "剩余空间已不足再额外放一份 2.5MB")
+    expectThrows({ try rwVol.add(from: f2, to: "/video2.bin") }, "新增第 2 份应因空间不足拒绝")
+    try rwVol.add(from: f2, to: "/video.bin", overwrite: true)
+    expect(try rwVol.verify("/video.bin", against: f2) && rwVol.check().isClean, "覆盖同名大文件应计入可释放空间并成功")
+    rwVol.device.close()
+}
+
+test("大容量一次性镜像：自动采用 UDF 分区真实容量，突破 700MB 默认上限") {
+    let url = work.appendingPathComponent("dvd-4700m.img")
+    FileManager.default.createFile(atPath: url.path, contents: nil)
+    let sparseHandle = try FileHandle(forWritingTo: url)
+    try sparseHandle.truncate(atOffset: 4_700 * 1024 * 1024) // sparse 4.7 GB file
+    try sparseHandle.close()
+    let p = Process(), out = Pipe()
+    p.executableURL = URL(fileURLWithPath: "/sbin/newfs_udf")
+    p.arguments = ["-b", "2048", "-r", "2.01", "-m", "blk", "-t", "wo", "-v", "DVD47", url.path]
+    p.standardOutput = out; p.standardError = out
+    try p.run()
+    let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    p.waitUntilExit()
+    guard p.terminationStatus == 0,
+          let line = text.split(separator: "\n").first(where: { $0.contains("last written block address:") }),
+          let last = UInt64(line.split(separator: ":").last!.trimmingCharacters(in: .whitespaces)) else {
+        throw UDFError("无法建立 4.7GB 测试镜像：\(text)")
+    }
+    let trimHandle = try FileHandle(forWritingTo: url)
+    try trimHandle.truncate(atOffset: (last + 1) * 2048)
+    try trimHandle.close()
+
+    // Open without passing capacityMB, exactly like AppModel and the CLI.
+    let v = try UDFVolume.open(ImageDevice(url: url, writable: true, sequential: true))
+    expect(v.totalBytes > 4_500_000_000, "总容量应为 4.7GB 级别：\(v.totalBytes)")
+    expect(v.freeBytes > 4_500_000_000, "未指定 capacityMB 时可用容量应跟随 UDF 分区而非卡在 700MB：\(v.freeBytes)")
+    let sample = work.appendingPathComponent("dvd-sample.txt")
+    try Data("dvd capacity ok".utf8).write(to: sample)
+    try v.add(from: sample, to: "/sample.txt")
+    expect(try v.verify("/sample.txt", against: sample))
+    v.device.close()
+}
+
+test("原子导出：读盘失败保护本地旧文件、目录累计进度单调递增且拒绝覆盖符号链接") {
+    let url = blankFile("atomic-export.img", sectors: 4_000)
+    try run("/sbin/newfs_udf", ["-r", "2.01", "-v", "EXPORT", url.path])
+    let srcDir = work.appendingPathComponent("export-src")
+    try FileManager.default.createDirectory(at: srcDir, withIntermediateDirectories: true)
+    let p1 = Data(repeating: 0x41, count: 50_000)
+    let p2 = Data(repeating: 0x42, count: 70_000)
+    try p1.write(to: srcDir.appendingPathComponent("a.bin"))
+    try p2.write(to: srcDir.appendingPathComponent("b.bin"))
+    let setup = try UDFVolume.open(ImageDevice(url: url, writable: true))
+    try setup.add(from: srcDir, to: "/bundle")
+    let brokenAddr = try setup.resolve("/bundle/b.bin").fe.extents[0].location
+    let brokenSector = try setup.sector(brokenAddr)
+    setup.device.close()
+
+    // 1. Healthy folder export: cumulative progress is strictly non-decreasing and reaches 120,000.
+    let outRoot = work.appendingPathComponent("export-out")
+    try FileManager.default.createDirectory(at: outRoot, withIntermediateDirectories: true)
+    let reader = FaultyReadImage(try ImageDevice(url: url, writable: false))
+    defer { reader.close() }
+    let v = try UDFVolume.open(reader)
+    var reports: [UInt64] = []
+    let exportedFolder = outRoot.appendingPathComponent("bundle")
+    try v.export("/bundle", to: exportedFolder) { reports.append($0) }
+    expect(reports.last == 120_000, "目录导出最终进度应等于全部子文件总字节数：\(reports)")
+    expect(zip(reports, reports.dropFirst()).allSatisfy { $0 <= $1 }, "目录导出进度不得在子文件间归零回退：\(reports)")
+    expect(try Data(contentsOf: exportedFolder.appendingPathComponent("a.bin")) == p1)
+    expect(try Data(contentsOf: exportedFolder.appendingPathComponent("b.bin")) == p2)
+
+    // 2. Disc read failure mid-export: existing local file must NOT be truncated or overwritten, and no staging folder stays behind.
+    let existingTarget = outRoot.appendingPathComponent("precious.bin")
+    let precious = Data("must survive disc read failure".utf8)
+    try precious.write(to: existingTarget)
+    v.cache.discard()
+    reader.affectedSector = brokenSector
+    reader.batchFault = .failure
+    reader.singleFault = .failure
+    expectThrows({ try v.export("/bundle/b.bin", to: existingTarget) }, "坏扇区导出应报错")
+    expect(try Data(contentsOf: existingTarget) == precious, "读盘失败不得破坏或截断本地已有同名文件")
+    let leftovers = (try FileManager.default.contentsOfDirectory(atPath: outRoot.path)).filter { $0.hasPrefix(".DiscLink-export-") }
+    expect(leftovers.isEmpty, "失败后应清理暂存目录：\(leftovers)")
+
+    // 3. Once disc reads succeed, overwriting a regular file works atomically, while symlinks are refused.
+    reader.batchFault = .none
+    reader.singleFault = .none
+    v.cache.discard()
+    try v.export("/bundle/b.bin", to: existingTarget)
+    expect(try Data(contentsOf: existingTarget) == p2)
+
+    let guardTarget = outRoot.appendingPathComponent("guard.txt")
+    try precious.write(to: guardTarget)
+    let linkTarget = outRoot.appendingPathComponent("guard-link.txt")
+    try FileManager.default.createSymbolicLink(at: linkTarget, withDestinationURL: guardTarget)
+    expectThrows({ try v.export("/bundle/a.bin", to: linkTarget) }, "拒绝通过符号链接覆盖目标文件")
+    expect(try Data(contentsOf: guardTarget) == precious, "符号链接指向的原文件必须完好无损")
+}
+
 await runDiscImportTests()
 
 // MARK: - Report

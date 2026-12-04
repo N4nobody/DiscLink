@@ -11,11 +11,16 @@ extension UDFVolume {
         let savedVAT = vat, savedHeader = vatHeader, savedUnique = nextUnique
         let startNWA = try device.nextWritableAddress()
         staged.removeAll()
+        stagedDirectories.removeAll()
+        stagedDirectoryOrder.removeAll()
         do {
             try body()
+            try flushStagedDirectories()
             try commitVAT()
         } catch {
             staged.removeAll()
+            stagedDirectories.removeAll()
+            stagedDirectoryOrder.removeAll()
             vat = savedVAT; vatHeader = savedHeader; nextUnique = savedUnique
             cache.discard()
             // Anything appended so far would hide the VAT; record the old one again after it.
@@ -47,8 +52,9 @@ extension UDFVolume {
         var header = vatHeader
         header.put32(132, vatICBSector >= start ? vatICBSector - start : 0xFFFF_FFFF)   // previous VAT ICB
         header.put16(146, max(header.u16(146), 0x0150))
-        var data = header
-        for e in vat { var b = [UInt8](repeating: 0, count: 4); b.put32(0, e); data += b }
+        var data = [UInt8](repeating: 0, count: header.count + vat.count * 4)
+        data.putBytes(0, header)
+        for (i, e) in vat.enumerated() { data.put32(header.count + i * 4, e) }
 
         let fe = newFileEntry(at: LBAddr(block: 0, partition: physRef), directory: false, now: Date(), modified: nil)
         fe.raw[27] = 248          // file type: VAT
@@ -110,7 +116,9 @@ extension UDFVolume {
     /// piece actually landed as long_ad extents in the physical partition.
     func appendNewFile(_ fe: FileEntry, handle h: FileHandle, size: UInt64, blocks: Int, name: String,
                                progress: (UInt64) -> Void) throws -> FileEntry {
-        let needed = UInt64(blocks) + UInt64(blocks / 32 + 64) * 8   // room for link blocks and the VAT
+        let linkAllowance = device.appendAlignment == 1 ? UInt64((blocks + 31) / 32 * 7) : 0
+        let commitReserve = UInt64(max(16, device.appendAlignment * 2) * 2)
+        let needed = UInt64(blocks) + linkAllowance + commitReserve
         guard UInt64(appendableSectors) >= needed else {
             throw UDFError(L("光盘空间不足：需要 \(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))", "Not enough space on the disc: \(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)) needed"))
         }
