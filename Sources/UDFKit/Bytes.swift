@@ -8,6 +8,18 @@ public struct UDFError: Error, LocalizedError, CustomStringConvertible {
     public var description: String { message }
 }
 
+/// The user stopped the operation. Not a failure: the app doesn't report it as one.
+public struct UDFCancelled: Error, LocalizedError {
+    public init() {}
+    public var errorDescription: String? { L("已取消", "Cancelled") }
+}
+
+/// The medium holds something other than UDF (an ISO 9660 data disc, an audio CD, nothing at all).
+public struct NotUDFError: Error, LocalizedError {
+    public let message: String
+    public var errorDescription: String? { message }
+}
+
 // MARK: - Little-endian access on byte arrays
 
 extension Array where Element == UInt8 {

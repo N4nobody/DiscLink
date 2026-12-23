@@ -1,7 +1,7 @@
 import Foundation
 
-/// A source-generation cancellation token shared by the main actor and I/O queue.
-final class DragExportSource: @unchecked Sendable {
+/// Stops a running operation: set on the main actor, polled on the I/O queue.
+final class CancelToken: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
 

@@ -59,7 +59,7 @@ public enum DiscImportPlanner {
                     planner.groups.append(DiscImportGroup(source: source, target: target, steps: steps))
                 }
             }
-        } catch is Cancelled { return nil }
+        } catch is Cancelled { return nil } catch is CancellationError { return nil }
         // A later input may explicitly replace an earlier planned file. Write its final version once.
         return planner.groups.enumerated().compactMap { index, group in
             let steps = group.steps.enumerated().compactMap { stepIndex, step in
@@ -98,6 +98,7 @@ public enum DiscImportPlanner {
         }
 
         func collect(_ source: URL, in parent: String, into steps: inout [DiscImportStep]) async throws -> String? {
+            try Task.checkCancellation()   // a folder can hold a very large tree
             guard source.isFileURL else { throw UDFError(L("请选择本地文件或文件夹", "Choose a local file or folder")) }
             let properties = try source.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey])
             guard properties.isSymbolicLink != true, properties.isDirectory == true || properties.isRegularFile == true else {
@@ -175,12 +176,14 @@ public enum DiscImportPlanner {
 
 extension UDFVolume {
     /// Check exactly what this group created or replaced. Merged folders can also contain existing files.
-    public func verifyImport(_ group: DiscImportGroup) throws -> Bool {
+    /// `progress` gets the number of bytes compared so far.
+    public func verifyImport(_ group: DiscImportGroup, progress: ((UInt64) -> Void)? = nil) throws -> Bool {
         cache.discard()
+        var done: UInt64 = 0
         for step in group.steps {
             if step.directory {
                 guard try resolve(step.path).fe.isDirectory else { return false }
-            } else if !(try verifyUncached(step.path, against: step.source)) { return false }
+            } else if !(try verifyUncached(step.path, against: step.source, progress: { done += $0; progress?(done) })) { return false }
         }
         return true
     }

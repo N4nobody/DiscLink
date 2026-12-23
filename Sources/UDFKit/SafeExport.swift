@@ -22,6 +22,7 @@ extension UDFVolume {
                      isCancelled: () -> Bool = { false },
                      progress: ((UInt64) -> Void)? = nil) throws {
         func checkCancellation() throws {
+            try checkCancelled()
             if isCancelled() { throw UDFError(L("导出已取消，原光盘可能已关闭或更换", "Export cancelled; the original disc may have been closed or changed")) }
         }
 
@@ -140,8 +141,10 @@ extension UDFVolume {
     /// work is staged beside the destination and published only after a complete copy.
     /// The caller must serialize access to this volume, as with the other read APIs.
     public func exportSafely(_ entry: UDFEntry, to destination: URL,
-                             isCancelled: () -> Bool = { false }) throws {
+                             isCancelled: () -> Bool = { false },
+                             progress: ((UInt64) -> Void)? = nil) throws {
         func checkCancellation() throws {
+            try checkCancelled()
             if isCancelled() { throw UDFError(L("导出已取消，原光盘可能已关闭或更换", "Export cancelled; the original disc may have been closed or changed")) }
         }
         func collision() -> UDFError {
@@ -172,7 +175,7 @@ extension UDFVolume {
         defer { try? FileManager.default.removeItem(at: staging) }
         let item = staging.appendingPathComponent("item", isDirectory: original.isDirectory)
 
-        try stageExport(original, into: item, isCancelled: isCancelled)
+        try stageExport(original, into: item, isCancelled: isCancelled, progress: progress)
         try checkCancellation()
         // RENAME_EXCL makes the no-overwrite guarantee atomic, including a destination
         // created by another application after the initial lstat check.

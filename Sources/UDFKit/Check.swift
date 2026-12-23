@@ -56,6 +56,7 @@ extension UDFVolume {
         }
         var visited = Set<LBAddr>()
         func walk(_ dir: FileEntry, _ path: String) throws {
+            try checkCancelled()
             let fids = try readFIDs(dir)
             if dir.adType != 3 {
                 let name = path.isEmpty ? "/" : path
@@ -71,6 +72,7 @@ extension UDFVolume {
                 }
             }
             for f in fids where !f.isDeleted && !f.isParent {
+                try checkCancelled()
                 let p = path + "/" + f.name
                 guard !visited.contains(f.icbAddr) else { continue }   // hard link
                 visited.insert(f.icbAddr)

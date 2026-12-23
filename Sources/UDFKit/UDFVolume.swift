@@ -36,6 +36,12 @@ public final class UDFVolume {
     var committedReadState: CommittedReadState?
     var readSessionRecoveryAttempted = false
     var readSessionFailure: String?
+    /// Asked between chunks of long operations. Returning true stops the operation with
+    /// `UDFCancelled`; a write is rolled back like any failed one, and once a transaction starts
+    /// committing its metadata it is never interrupted.
+    public var isCancelled: (() -> Bool)?
+
+    public func checkCancelled() throws { if isCancelled?() == true { throw UDFCancelled() } }
 
     /// True for CD-R/DVD-R style volumes that map blocks through a VAT.
     public var isWriteOnce: Bool { vatRef != nil }
@@ -160,7 +166,9 @@ public final class UDFVolume {
                 anchor = b; break
             }
         }
-        guard let avdp = anchor else { throw UDFError(L("这不是 UDF 光盘（找不到锚点描述符）", "This is not a UDF disc (no anchor descriptor found)")) }
+        guard let avdp = anchor else {
+            throw NotUDFError(message: L("这不是 UDF 光盘（找不到锚点描述符）", "This is not a UDF disc (no anchor descriptor found)"))
+        }
         tagSerial = Tag.parse(avdp)!.serial
 
         var vds: (pvd: [UInt8]?, lvd: [UInt8]?, pds: [UInt16: [UInt8]]) = (nil, nil, [:])

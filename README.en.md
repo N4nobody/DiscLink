@@ -6,9 +6,18 @@ Read and write discs on a Mac that were formatted in Windows as **“Like a USB 
 
 macOS can read these discs but can't write to them. DiscLink talks to the optical drive directly, so you can add, delete and replace files on them from your Mac, and keep using the same disc in Windows.
 
-The app is called “光盘通” on Chinese systems and “DiscLink” elsewhere; its interface, error messages and command-line output follow the system language (Chinese or English).
+![DiscLink's main window](docs/app-en.png)
 
-## Status
+## Download
+
+Download `DiscLink.zip` from [GitHub Releases](https://github.com/N4nobody/DiscLink/releases/latest), unzip it and drag `DiscLink.app` into your Applications folder. The current download is for Macs with Apple silicon and requires macOS 14 or later.
+
+The app isn't notarized by Apple (it is only signed locally), so macOS blocks it the first time you open it:
+
+- **macOS 15 or later**: double-click the app once and click Done in the message. Then go to System Settings › Privacy & Security, scroll down to DiscLink and click Open Anyway.
+- **macOS 14**: Control-click the app, choose Open, then click Open in the dialog.
+
+## Which discs work
 
 | Disc | Format written by Windows | DiscLink |
 |---|---|---|
@@ -16,15 +25,60 @@ The app is called “光盘通” on Chinese systems and “DiscLink” elsewher
 | CD-R, DVD-R, DVD+R (not finalized) | UDF 2.01 + VAT (virtual allocation table) | Read & write, append only: replacing writes a new version, deleting only hides the file, space is not freed (same as in Windows) |
 | UDF 2.50/2.60 (metadata partition), UDF 1.50 CD-R, BD-R | — | Read only |
 | Blank or finalized discs | — | Can't be written (format blank discs in Windows first) |
+| Discs that aren't UDF (ordinary data discs, music CDs…) | — | Left to macOS; use them in the Finder as usual |
 
-- ✅ Command-line tool `udfdisc`: list folders, export, write (verified after writing), create folders, delete, consistency check
-- ✅ App “DiscLink”: browse, add files (button or drag and drop), create folders, export, delete, check the disc, eject
-- ✅ Liquid Glass design on macOS 26 and later: the path and status float over the file list as glass capsules, toolbar actions are grouped; macOS 14–15 get the classic look. Requires macOS 14 or later
-- ✅ App icon: a complete silver disc on blue with a Liquid Glass badge (a clear glass ring, a blue puck and two-way arrows) over its lower right edge. Built as a layered Icon Composer icon (`Resources/AppIcon.icon`); the clear ring has refraction turned on, so it bends the disc's rim and tracks beneath it (the same technique as the Maps app icon). macOS 26+ renders it and adapts it to the light, dark, tinted and clear icon styles; macOS 14–15 use a regular icon that actool generates alongside. Without Xcode, the build script falls back to a flat picture (`Resources/AppIcon-1024.png`)
-- ✅ All 41 unit tests pass; the full test script passes 121 checks (counting the entire unit suite as one check). End-to-end tests use images simulating packet writing with 16- and 32-block packets, and write-once discs including the 7 link blocks a CD-R drive leaves after every write; results are cross-checked with macOS's own UDF driver
+On real drives only DVD-R has been tested so far, see [Test status](#test-status). Try an unimportant disc first.
+
+## Using the app
+
+**Opening and closing**
+
+- A disc in a drive opens automatically, whether it was already there when the app starts or you insert it while the app is running. After “Close Disc” it stays closed until you insert another disc (or eject and reinsert it).
+- You can also pick a drive in the sidebar, or open a disc image with “Open Disc Image…” (an image path given on the command line takes priority).
+- While the app has a disc open it holds the drive exclusively, so the disc doesn't appear in the Finder. To use it there, choose “Close Disc” (⇧⌘W) or quit the app; macOS then mounts it again.
+- Eject: the ⏏ button next to the drive in the sidebar, its context menu, File › Eject Disc (⌘E) or the More menu. With no disc in the drive, ⏏ opens the tray.
+
+**Browsing and previewing**
+
+- Double-click a folder to open it; the path at the top takes you back up. Double-click a file, or select it and press Space, to preview it without exporting it first. Previews are temporary read-only copies that are deleted when you quit; changes to them never reach the disc.
+- Sorting: click a column header (Name, Kind, Size, Date Modified), click again to reverse. Folders stay on top, names sort naturally (“file2” before “file10”), and your choice is remembered.
+- The top right shows what kind of disc it is; hover over it to see what that disc allows. The bottom bar shows whether the disc can be written (and why not, if it can't), the number of items or the size of the selection, and the free space.
+
+**Copying to the disc**
+
+- Drag files or folders from the Finder onto the file list, including its empty space, to copy them into the current folder, or use “Add Files”. The space for the whole batch is worked out before writing begins, and everything written is read back and verified.
+- For matching filenames, choose Replace, Keep Both or Skip; Keep Both previews the new name, such as “Report 2.docx”. Matching folders can be merged, with a separate choice for conflicting files inside. A choice can apply to later conflicts of the same type.
+- Writing can be cancelled: the item being written won't appear on the disc, and items finished before it stay. On write-once discs, what was already recorded can't be reclaimed and takes up some space.
+- Don't cut the power or unplug the drive while writing. If a larger write is interrupted that way, a write-once disc may no longer open (no virtual allocation table found), and DiscLink can't repair such a disc yet. To stop, use Cancel.
+- If the app says further writes are disabled, close and reopen the disc and check the files you just added before adding anything again.
+
+**Copying to the Mac**
+
+- Drag files or folders from the list into a Finder window or onto the desktop, or use “Export”. You can select several at once. While you drag files out, the bottom bar shows the progress and lets you stop.
+- Files only appear at the destination once they have been read completely. A read error or a cancelled export never leaves half a file behind or damages files you already have.
+
+**Checking and repairing**
+
+- More › Check Disc compares the folders and the space records of the whole disc.
+- More › Repair Current Folder Compatibility… rewrites a folder layout written by an old version (0.1.1 or earlier) without changing any file contents. Export a backup first; it repairs only the current folder and stops before writing if there isn't enough space.
+- Known observation: the first refresh after one physical-disc repair reported a damaged file entry, while independent readback, checks after reopening, and the Win7 reading test all passed. The cause is not yet established. If this occurs, quit and reopen the disc and run Check Disc; do not repeat the repair solely because of this message.
+
+**Keyboard shortcuts**
+
+| Action | Keys | Action | Keys |
+|---|---|---|---|
+| Quick Look | Space or ⌘Y | Add files | ⇧⌘A |
+| Open | Return or ⌘↓ | New folder | ⇧⌘N |
+| Enclosing folder | ⌘↑ | Export | ⇧⌘E |
+| Find by name | Type its first letters | Delete | ⌘⌫ |
+| Refresh | ⌘R | Eject disc | ⌘E |
+
+## Test status
+
+- ✅ All 51 unit tests pass; the full test script passes 121 checks (counting the entire unit suite as one check). End-to-end tests use images simulating packet writing with 16- and 32-block packets, and write-once discs including the 7 link blocks a CD-R drive leaves after every write; results are cross-checked with macOS's own UDF driver
 - ✅ Tested on real hardware (2026-10-19, LG GP78N external burner + a DVD-R formatted in Windows): reading, appending files and folders and deleting all work; a disc written on the Mac shows up correctly in Windows and Windows can keep adding to it, and the Mac reads and writes it again afterwards
-- A larger directory written by an older version was found on 2026-11-16 to violate UDF directory addressing and tag-boundary requirements; Win7 prompted to format that disc. The current fix passes image regressions, an offline repair of the actual directory metadata, and readback checks after repairing that DVD-R. On the same day, the user confirmed that the repaired disc passed the Win7 reading test using the same LG GP78N drive.
-- ⚠️ Not yet tested on real hardware: CD-RW / DVD±RW / BD-RE (packet writing), CD-R, DVD+R
+- A larger directory written by an older version was found on 2026-11-16 to violate UDF directory addressing and tag-boundary requirements; Win7 prompted to format that disc. The current fix passes image regressions, an offline repair of the actual directory metadata, and readback checks after repairing that DVD-R. The repaired disc passed the Win7 reading test the same day with the same LG GP78N drive
+- ⚠️ Not yet tested on real hardware: CD-RW / DVD±RW / BD-RE (packet writing), CD-R, DVD+R. Cancelling a write and handing non-UDF discs back to macOS, both new in 0.1.7, have only been tested with disc images and simulated timing
 
 ### Problems found and fixed on real hardware
 
@@ -34,33 +88,7 @@ The app is called “光盘通” on Chinese systems and “DiscLink” elsewher
 
 ### How write-once discs are written
 
-Nothing on a write-once disc can be changed, so every operation appends: first the new files' data, then the changed folders and file entries, and finally a new VAT (the table that maps virtual block numbers to their real positions). Readers always use the last VAT, so newer versions replace older ones. If an operation fails half way, the previous VAT is written again, which puts the disc back as it was, at the cost of a little space.
-
-## Download
-
-Download `DiscLink.zip` from [GitHub Releases](https://github.com/N4nobody/DiscLink/releases), unzip it and drag `DiscLink.app` into your Applications folder. The current download is for Apple silicon (arm64) and requires macOS 14 or later.
-
-The app isn't notarized by Apple (it is only signed locally), so the first time you open it macOS may say the developer can't be verified: Control-click the app, choose Open, then click Open in the dialog.
-
-## Using the app
-
-- A disc in a drive opens automatically, whether it was already there when the app starts or you insert it while the app is running. After “Close Disc” it stays closed until you insert another disc (or eject and reinsert it).
-- You can also pick a drive in the sidebar, or open a disc image with “Open Disc Image…” (an image path given on the command line takes priority).
-- While the app has a disc open it holds the drive exclusively, so the disc doesn't appear in the Finder. To use the disc in the Finder, choose “Close Disc” or quit the app.
-- Opening a drive first has macOS unmount the disc, then takes the drive over; closing the disc or quitting hands it back, and macOS mounts it again.
-- Drag files or folders from Finder onto the disc's file list, including its empty space, to copy them into the current folder. You can also use “Add Files” in the toolbar. DiscLink prechecks total required space (including folder and VAT reserves) before writing begins, coalesces folder updates within each transaction, and reads back and verifies written items.
-- For matching filenames, choose Replace, Keep Both or Skip. Keep Both previews the new name, such as “Report 2.docx”. Matching folders can be merged, with a separate choice for conflicting files inside. A choice can apply to later conflicts of the same type. Cancel Import discards the entire batch before writing begins.
-- On write-once media such as DVD-R, if a file entry still cannot be read after an append, DiscLink can reconnect to the drive and verify the disc and the latest committed directory before reading again. If further writes are disabled, close and reopen the disc and check the file you just added.
-- Drag files or folders from the list into a Finder window or onto the desktop to export them, or use “Export” in the toolbar; exports are staged in a temporary directory and published atomically only after every disc sector reads cleanly, protecting existing local files. Multiple selected items can be dragged out or deleted together (multi-item deletes commit in a single transaction). Double-click a folder to open it; the path at the top takes you back up. Control-click for Export and Delete.
-- The list shows Finder-style icons and a Kind column; hover over a long name to see all of it.
-- Sorting: click a column header (Name, Kind, Size, Date Modified) to sort by it, click again to reverse; or use View › Sort By or the More menu. Folders stay on top, names sort naturally (“file2” before “file10”), and your choice is remembered.
-- The top right shows what kind of disc it is (for example “DVD-R · Write-once disc”); hover over it to see what that disc allows.
-- The bottom bar shows whether the disc can be written (and why not, if it can't), the number of items or the size of the selection, and a storage bar with the free space. “Check Disc” is in the More menu.
-- The first write to a real disc asks for confirmation once; try it with an unimportant disc first.
-- Eject: the ⏏ button next to the drive in the sidebar, its context menu, File › Eject Disc (⌘E) or the More menu. With no disc in the drive, ⏏ opens the tray.
-- File › Close Disc (⇧⌘W) only hands the drive back to macOS; it doesn't eject the disc.
-- More › Repair Current Folder Compatibility… rewrites a directory layout written by an older version (appending a replacement folder and VAT on write-once discs, or rewriting in place on rewritable discs), preserving file contents. Export a backup before confirming; repair affects only the current folder and stops before writing if space is insufficient. Check Disc also reports incompatible directory addresses and directory entry tags that cross block boundaries.
-- Known observation: the first refresh after one physical-disc repair reported a damaged file entry, while independent readback, checks after reopening, and the Win7 reading test all passed. The cause is not yet established. If this occurs, quit and reopen the disc and run Check Disc before considering another repair; do not repeat repair solely because of this message.
+Nothing on a write-once disc can be changed, so every operation appends: first the new files' data, then the changed folders and file entries, and finally a new VAT (the table that maps virtual block numbers to their real positions). Readers always use the last VAT, so newer versions replace older ones. If an operation fails or is cancelled half way, the previous VAT is written again, which puts the disc back as it was, at the cost of a little space.
 
 ## Command-line tool
 
@@ -94,8 +122,13 @@ Only the command-line tool:
 swift build
 ```
 
+## Icon
+
+A complete silver disc on blue with a Liquid Glass badge (a clear glass ring, a blue puck and two-way arrows) over its lower right edge. Built as a layered Icon Composer icon (`Resources/AppIcon.icon`); the clear ring has refraction turned on, so it bends the disc's rim and tracks beneath it (the same technique as the Maps app icon). macOS 26+ renders it and adapts it to the light, dark, tinted and clear icon styles; macOS 14–15 use a regular icon that actool generates alongside. Without Xcode, the build script falls back to a flat picture (`Resources/AppIcon-1024.png`).
+
 ## Languages
 
+- The app is called “光盘通” on Chinese systems and “DiscLink” elsewhere; its interface, error messages and command-line output follow.
 - Every user-facing string is written as `L("中文", "English")` (`UDFKit/Localization.swift`), keeping both languages side by side without Xcode string catalogs.
 - The app follows the language macOS picks for it (`en.lproj`, `zh-Hans.lproj`), so it matches the system-provided menus; the command-line tool follows the user's language settings.
 - To switch temporarily: `open build/DiscLink.app --args -AppleLanguages "(en)"` for the app, `UDFDISC_LANG=en` or `UDFDISC_LANG=zh` for the command-line tool. The end-to-end tests always run in Chinese.
@@ -124,6 +157,10 @@ The unit tests are a plain executable because XCTest and Swift Testing need a fu
 | `UDFKit/UDFWrite+VAT.swift` | Writing write-once discs: appending data and a new VAT |
 | `UDFKit/Check.swift` | Consistency check and troubleshooting output |
 | `UDFKit/Localization.swift` | Chinese / English text |
+| `UDFKit/DiscImportPlanner.swift` | Planning a batch before writing: name conflicts and the list of items |
+| `UDFKit/SafeExport.swift` | Exporting to the Mac: staged first, put in place once everything was read |
+| `UDFKit/UDFVolume+ReadSession.swift` | Reconnecting to the drive and checking the disc when new data can't be read after an append |
+| `UDFKit/AutoOpenPolicy.swift` | Deciding when a disc in a drive opens by itself |
 | `UDFKit/EntrySort.swift` | Sorting the file list |
 | `Sources/udfdisc/` | Command-line tool |
 | `Sources/UDFDiscApp/` | The SwiftUI app; `Glass.swift` holds the Liquid Glass effects and their fallbacks for older systems |

@@ -20,7 +20,7 @@ struct DiscFileTable: NSViewRepresentable {
         table.rowHeight = 23
         table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         for (key, width, minimum): (EntrySort, CGFloat, CGFloat) in
-            [(.name, 320, 200), (.kind, 110, 70), (.size, 90, 70), (.date, 140, 110)] {
+            [(.name, 320, 160), (.kind, 110, 70), (.size, 90, 70), (.date, 140, 110)] {
             let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(key.rawValue))
             col.title = key.title
             col.width = width
@@ -33,6 +33,8 @@ struct DiscFileTable: NSViewRepresentable {
         table.target = coordinator
         table.doubleAction = #selector(Coordinator.openClickedRow(_:))
         table.buildMenu = { [weak coordinator] in coordinator?.contextMenu() }
+        table.openSelection = { [weak coordinator] in coordinator?.openSelection() }
+        table.previewSelection = { [weak coordinator] in coordinator?.previewSelection() }
         table.setDraggingSourceOperationMask(.copy, forLocal: false)
         table.setDraggingSourceOperationMask([], forLocal: true)
         let scroll = FileImportScrollView()
@@ -106,7 +108,7 @@ struct DiscFileTable: NSViewRepresentable {
                 cell.toolTip = entry.name
                 cell.alphaValue = entry.isHidden ? 0.5 : 1
             case .kind: cell.textField?.stringValue = FileKinds.kind(of: entry)
-            case .size: cell.textField?.stringValue = entry.isDirectory ? "--" : ByteCountFormatter.string(fromByteCount: Int64(entry.size), countStyle: .file)
+            case .size: cell.textField?.stringValue = entry.isDirectory ? "--" : fmt(entry.size)
             case .date:
                 cell.textField?.stringValue = entry.modified.map(dates.string) ?? ""
                 cell.toolTip = entry.modified?.formatted(date: .complete, time: .standard)
@@ -123,14 +125,24 @@ struct DiscFileTable: NSViewRepresentable {
             return DiscFilePromise(name: entry.name, fileType: type.identifier, export: export)
         }
 
+        /// Typing the first letters of a name selects it, as in the Finder.
+        func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? {
+            tableColumn?.identifier.rawValue == EntrySort.name.rawValue && rows.indices.contains(row) ? rows[row].name : nil
+        }
+
         @objc func openClickedRow(_ table: NSTableView) {
             guard rows.indices.contains(table.clickedRow) else { return }
             openSelection()
         }
 
-        @objc private func openSelection() {
+        @objc func openSelection() {
             let selection = model.selection
             Task { await model.activate(selection) }
+        }
+
+        @objc func previewSelection() {
+            guard let entry = model.previewableEntry else { return }
+            Task { await model.preview(entry) }
         }
 
         func contextMenu() -> NSMenu? {
@@ -140,6 +152,11 @@ struct DiscFileTable: NSViewRepresentable {
             menu.autoenablesItems = false
             if items.count == 1 && items[0].isDirectory {
                 menu.addItem(withTitle: L("打开", "Open"), action: #selector(openSelection), keyEquivalent: "").target = self
+            }
+            if model.previewableEntry != nil {
+                let preview = menu.addItem(withTitle: L("预览", "Quick Look"), action: #selector(previewSelection), keyEquivalent: "")
+                preview.target = self
+                preview.isEnabled = model.busy == nil
             }
             let export = menu.addItem(withTitle: L("导出…", "Export…"), action: #selector(exportSelection), keyEquivalent: "")
             export.target = self
@@ -161,6 +178,20 @@ struct DiscFileTable: NSViewRepresentable {
 private final class FileImportScrollView: NSScrollView {
     static let finderFileList = NSPasteboard.PasteboardType("NSFilenamesPboardType")
     weak var model: AppModel?
+    private var fittedWidth: CGFloat = 0
+
+    /// The name column takes whatever the others leave, so a horizontal scroller only shows up
+    /// when the user widens a column. Runs when the available width changes, not on every
+    /// layout, to leave the user's own column widths alone.
+    override func tile() {
+        super.tile()
+        guard let table = documentView as? NSTableView, let name = table.tableColumns.first,
+              contentSize.width > 0, contentSize.width != fittedWidth else { return }
+        fittedWidth = contentSize.width
+        let margin = table.rect(ofColumn: 0).minX
+        let used = table.rect(ofColumn: table.numberOfColumns - 1).maxX + margin
+        name.width = max(name.minWidth, name.width + contentSize.width - used)
+    }
 
     private func canImport(_ sender: NSDraggingInfo) -> Bool {
         guard model?.canWrite == true, (sender.draggingSource as? NSTableView) !== documentView else { return false }
@@ -197,6 +228,26 @@ private final class FileImportScrollView: NSScrollView {
 
 private final class FileList: NSTableView {
     var buildMenu: (() -> NSMenu?)?
+    var openSelection: (() -> Void)?
+    var previewSelection: (() -> Void)?
+
+    override func keyDown(with event: NSEvent) {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        switch event.charactersIgnoringModifiers {
+        case " " where modifiers.isEmpty && !selectedRowIndexes.isEmpty: previewSelection?()
+        case "\r" where modifiers.isEmpty, "\u{3}" where modifiers.isEmpty: openSelection?()
+        default: super.keyDown(with: event)
+        }
+    }
+
+    /// Arrow keys and typing work right after a disc opens, without a click into the list first.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window = self.window, window.attachedSheet == nil else { return }
+            window.makeFirstResponder(self)
+        }
+    }
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let index = row(at: convert(event.locationInWindow, from: nil))

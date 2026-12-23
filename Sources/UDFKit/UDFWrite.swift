@@ -808,6 +808,7 @@ extension UDFVolume {
         try transaction {
             var done: UInt64 = 0
             for step in group.steps {
+                try checkCancelled()
                 if step.directory { try makeDirectoryInTransaction(step.path) }
                 else {
                     try addItem(from: step.source, to: step.path, overwrite: step.overwrite, plannedFile: true) {
@@ -909,6 +910,7 @@ extension UDFVolume {
             var block = e.location.block
             var left = Int(e.length) / blockSize
             while left > 0 {
+                try checkCancelled()
                 let n = min(left, chunkBlocks)
                 var chunk = [UInt8](try h.read(upToCount: n * blockSize) ?? Data())
                 let real = chunk.count
@@ -988,11 +990,12 @@ extension UDFVolume {
         return try verifyUncached(path, against: source)
     }
 
-    func verifyUncached(_ path: String, against source: URL) throws -> Bool {
+    /// `progress` gets the size of each piece as it is compared.
+    func verifyUncached(_ path: String, against source: URL, progress: ((UInt64) -> Void)? = nil) throws -> Bool {
         let fe = try resolve(path).fe
         if fe.isDirectory {
             for e in try list(path) {
-                if !(try verifyUncached(e.path, against: source.appendingPathComponent(e.name))) { return false }
+                if !(try verifyUncached(e.path, against: source.appendingPathComponent(e.name), progress: progress)) { return false }
             }
             return true
         }
@@ -1000,9 +1003,11 @@ extension UDFVolume {
         defer { try? h.close() }
         var same = true
         try readData(fe) { chunk in
+            try checkCancelled()
             guard same else { return }
             let local = [UInt8](try h.read(upToCount: chunk.count) ?? Data())
             if local != chunk { same = false }
+            progress?(UInt64(chunk.count))
         }
         if same, let extra = try h.read(upToCount: 1), !extra.isEmpty { same = false }
         return same

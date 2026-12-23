@@ -24,7 +24,13 @@ extension UDFVolume {
             vat = savedVAT; vatHeader = savedHeader; nextUnique = savedUnique
             cache.discard()
             // Anything appended so far would hide the VAT; record the old one again after it.
-            if (try? device.nextWritableAddress()) != startNWA { try? writeVATFile() }
+            if (try? device.nextWritableAddress()) != startNWA {
+                do { try writeVATFile() } catch let recovery {
+                    // Without that VAT the disc's files can't be found, so never fail silently here.
+                    throw UDFError(L("\(error.localizedDescription)\n\n恢复写入前的目录也没有成功：\(recovery.localizedDescription)\n请关闭并重新打开光盘，运行“检查光盘”，在此之前不要再写入。",
+                                     "\(error.localizedDescription)\n\nRestoring the previous state of the disc failed too: \(recovery.localizedDescription)\nClose and reopen the disc and run Check Disc before writing anything else."))
+                }
+            }
             throw error
         }
     }
@@ -127,6 +133,7 @@ extension UDFVolume {
         var remaining = size
         let maxLen = UInt32(0x3FFF_FFFF / blockSize * blockSize)
         while remaining > 0 {
+            try checkCancelled()
             var chunk = [UInt8](try h.read(upToCount: 256 * blockSize) ?? Data())
             guard !chunk.isEmpty else { throw UDFError(L("读取本地文件时大小变化：\(name)", "The local file changed size while being read: \(name)")) }
             let real = UInt64(min(UInt64(chunk.count), remaining))

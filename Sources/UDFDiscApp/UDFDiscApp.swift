@@ -7,6 +7,15 @@ enum AppName {
     static var display: String { L("光盘通", "DiscLink") }
 }
 
+/// The project's web pages; opened in the browser, and only when asked for.
+enum Links {
+    static let project = "https://github.com/N4nobody/DiscLink"
+    static var guide: String { project + "/blob/main/" + L("README.md#app-用法", "README.en.md#using-the-app") }
+    static let releases = project + "/releases"
+    static let issues = project + "/issues"
+    static func open(_ link: String) { if let url = URL(string: link) { NSWorkspace.shared.open(url) } }
+}
+
 @main
 struct UDFDiscApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
@@ -29,6 +38,26 @@ struct UDFDiscApp: App {
         }
         .commands {
             CommandGroup(replacing: .newItem) {
+                Button(L("添加文件…", "Add Files…")) { model.addPanel() }
+                    .keyboardShortcut("a", modifiers: [.command, .shift])
+                    .disabled(!model.acceptsCommands || !model.canWrite)
+                Button(L("新建文件夹…", "New Folder…")) { model.newFolderName = L("新建文件夹", "New Folder"); model.askingFolderName = true }
+                    .keyboardShortcut("n", modifiers: [.command, .shift])
+                    .disabled(!model.acceptsCommands || !model.canWrite)
+                Divider()
+                Button(L("打开", "Open")) { Task { await model.activate(model.selection) } }
+                    .keyboardShortcut(.downArrow, modifiers: .command)
+                    .disabled(!model.acceptsCommands || model.selection.count != 1)
+                Button(L("预览", "Quick Look")) { if let e = model.previewableEntry { Task { await model.preview(e) } } }
+                    .keyboardShortcut("y")
+                    .disabled(!model.acceptsCommands || model.previewableEntry == nil)
+                Button(L("导出…", "Export…")) { model.exportPanel(model.selectedEntries) }
+                    .keyboardShortcut("e", modifiers: [.command, .shift])
+                    .disabled(!model.acceptsCommands || model.selection.isEmpty)
+                Button(L("删除…", "Delete…")) { model.confirmingDelete = true }
+                    .keyboardShortcut(.delete, modifiers: .command)
+                    .disabled(!model.acceptsCommands || !model.canWrite || model.selection.isEmpty)
+                Divider()
                 Button(L("打开镜像…", "Open Disc Image…")) { model.openImagePanel() }.keyboardShortcut("o")
                 Button(L("推出光盘", "Eject Disc")) {
                     if let d = model.currentDrive { Task { await model.eject(d) } }
@@ -43,6 +72,18 @@ struct UDFDiscApp: App {
             CommandGroup(after: .toolbar) {
                 Divider()
                 SortMenu().environmentObject(model)
+                Divider()
+                Button(L("上一级文件夹", "Enclosing Folder")) { Task { await model.goUp() } }
+                    .keyboardShortcut(.upArrow, modifiers: .command)
+                    .disabled(!model.acceptsCommands || model.pathComponents.isEmpty)
+                Button(L("刷新", "Refresh")) { Task { await model.refresh() } }
+                    .keyboardShortcut("r")
+                    .disabled(!model.acceptsCommands)
+            }
+            CommandGroup(replacing: .help) {
+                Button(L("使用说明", "User Guide")) { Links.open(Links.guide) }
+                Button(L("查看新版本", "See New Versions")) { Links.open(Links.releases) }
+                Button(L("报告问题", "Report a Problem")) { Links.open(Links.issues) }
             }
         }
     }
@@ -58,6 +99,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    /// Quitting now would freeze until the drive is done, so say what is going on instead.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard MainActor.assumeIsolated({ model?.busy?.writes == true }) else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = L("正在写入光盘", "The Disc Is Being Written")
+        alert.informativeText = L("请等写入完成，或先取消写入，再退出。", "Wait until writing has finished, or cancel it first, then quit.")
+        alert.addButton(withTitle: L("好", "OK"))
+        alert.runModal()
+        return .terminateCancel
+    }
 
     /// Give the drive back to macOS before quitting.
     func applicationWillTerminate(_ notification: Notification) {

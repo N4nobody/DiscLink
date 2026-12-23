@@ -71,7 +71,7 @@ extension UDFVolume {
     func readData(_ fe: FileEntry, _ sink: ([UInt8]) throws -> Void) throws {
         try requireTrustedReadSession()
         var remaining = fe.infoLength
-        if fe.adType == 3 { try sink(Array(fe.inlineData.prefix(Int(remaining)))); return }
+        if fe.adType == 3 { try sink(Array(fe.inlineData.prefix(Int(clamping: remaining)))); return }
         for e in fe.extents where remaining > 0 {
             var left = min(UInt64(e.length), remaining)
             var block = e.location.block

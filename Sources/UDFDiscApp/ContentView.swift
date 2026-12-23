@@ -1,3 +1,4 @@
+import QuickLook
 import SwiftUI
 import UDFKit
 
@@ -15,9 +16,9 @@ struct ContentView: View {
             if let conflict = model.importConflict {
                 ImportConflictView(conflict: conflict).environmentObject(model)
             } else if let b = model.busy {
-                ProgressSheet(busy: b)
+                ProgressSheet(busy: b, cancel: b.cancel == nil ? nil : { model.cancelOperation() })
             } else if model.preparingImport {
-                ProgressSheet(busy: Busy(title: L("正在核对文件名…", "Checking filenames…")))
+                ProgressSheet(busy: Busy(title: L("正在核对文件名…", "Checking filenames…"))) { model.cancelOperation() }
             }
         }
         .sheet(item: Binding(get: { model.checkReport.map(ReportBox.init) }, set: { if $0 == nil { model.checkReport = nil } })) {
@@ -119,6 +120,8 @@ struct Detail: View {
                 FileTable()
                     .edgeBar(.top) { PathBar() }
                     .edgeBar(.bottom) { InfoBar(info: info) }
+            } else if model.foreignDisc {
+                ForeignDiscView(reason: model.openError ?? "", isDrive: model.currentDrive != nil)
             } else if let err = model.openError {
                 ContentUnavailableView(L("无法读取这张光盘", "Can't Read This Disc"), systemImage: "exclamationmark.triangle", description: Text(err))
             } else {
@@ -289,6 +292,7 @@ struct FileTable: View {
                 .allowsHitTesting(false)
             }
         }
+        .quickLookPreview($model.previewURL)
         .overlay {
             if model.dropTargeted { DropHighlight().allowsHitTesting(false) }
         }
@@ -319,9 +323,13 @@ struct InfoBar: View {
                     .glassCapsule()
             }
             Spacer(minLength: 8)
-            Text(itemSummary).foregroundStyle(.secondary).monospacedDigit()
+            if let drag = model.dragExport {
+                DragExportStatus(drag: drag) { model.cancelDragExports() }.glassCapsule()
+            } else {
+                Text(itemSummary).foregroundStyle(.secondary).monospacedDigit()
+            }
             Spacer(minLength: 8)
-            StorageMeter(info: info).glassCapsule()
+            StorageMeter(info: info).fixedSize().glassCapsule()
         }
         .font(.callout)
         .lineLimit(1)
@@ -333,8 +341,28 @@ struct InfoBar: View {
     private var itemSummary: String {
         let selected = model.selectedEntries
         if selected.isEmpty { return L("\(model.entries.count) 项", "\(model.entries.count) items") }
-        let bytes = selected.filter { !$0.isDirectory }.reduce(UInt64(0)) { $0 + $1.size }
+        let bytes = selected.filter { !$0.isDirectory }.reduce(UInt64(0)) { $0 &+ $1.size }
         return bytes > 0 ? L("已选 \(selected.count) 项，共 \(fmt(bytes))", "\(selected.count) selected, \(fmt(bytes))") : L("已选 \(selected.count) 项", "\(selected.count) selected")
+    }
+}
+
+/// Files being dragged to the Finder: the copy runs on after the drop, so show that it does.
+struct DragExportStatus: View {
+    let drag: DragExport
+    let cancel: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView(value: drag.fraction).progressViewStyle(.linear).frame(width: 70)
+            Text(L("正在拷贝到 Mac", "Copying to this Mac"))
+            Button(action: cancel) { Image(systemName: "xmark.circle.fill") }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help(L("停止拷贝", "Stop copying"))
+                .accessibilityLabel(L("停止拷贝", "Stop copying"))
+        }
+        .fixedSize()
+        .help(drag.total > 0 ? "\(drag.name)\n\(fmt(drag.done)) / \(fmt(drag.total))" : drag.name)
     }
 }
 
@@ -356,32 +384,72 @@ struct StorageMeter: View {
     }
 }
 
-private func fmt(_ n: UInt64) -> String { ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .file) }
+/// Sizes come from the disc, so a damaged one can claim anything.
+func fmt(_ n: UInt64) -> String { ByteCountFormatter.string(fromByteCount: Int64(clamping: n), countStyle: .file) }
+
+// MARK: - Not a UDF disc
+
+/// The disc is fine, just not for this app; point to where it does work.
+struct ForeignDiscView: View {
+    @EnvironmentObject var model: AppModel
+    let reason: String
+    let isDrive: Bool
+
+    var body: some View {
+        ContentUnavailableView {
+            Label(isDrive ? L("这张光盘不是 UDF 格式", "This Isn't a UDF Disc") : L("这个镜像不是 UDF 格式", "This Isn't a UDF Disc Image"),
+                  systemImage: "opticaldisc")
+        } description: {
+            Text(isDrive
+                 ? L("\(AppName.display)负责 Windows“类似于 USB 闪存驱动器”格式的光盘。这张盘已经交还给 macOS：普通的数据盘、音乐 CD 和影碟，过几秒就能照常在访达里使用。如果是空白盘，请先在 Windows 上格式化。",
+                     "\(AppName.display) works with discs formatted in Windows as “Like a USB flash drive”. This one has been handed back to macOS: data discs, music CDs and movies will be in the Finder in a few seconds, as usual. If it's blank, format it in Windows first.")
+                 : L("可以在访达里双击它，让 macOS 试着打开。", "Try double-clicking it in the Finder to open it with macOS."))
+        } actions: {
+            Button(isDrive ? L("在访达中打开", "Open in Finder") : L("在访达中显示", "Show in Finder")) { model.revealForeignDisc() }.controlSize(.large)
+        }
+        .help(reason)
+    }
+}
 
 // MARK: - Sheets
 
 struct ProgressSheet: View {
     let busy: Busy
+    var cancel: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(busy.title).font(.headline)
-            if busy.total > 0 {
-                ProgressView(value: Double(min(busy.done, busy.total)), total: Double(busy.total))
-                Text("\(fmt(busy.done)) / \(fmt(busy.total))").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            if let fraction = busy.fraction {
+                ProgressView(value: fraction)
+                HStack {
+                    // With two passes the byte count is the average of written and verified.
+                    Text("\(fmt(min(busy.done / busy.passes, busy.total))) / \(fmt(busy.total))"
+                         + (busy.verifying ? L("，正在校验", ", verifying") : ""))
+                    Spacer()
+                    if let left = busy.timeLeft { Text(left) }
+                }
+                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
             } else {
                 ProgressView().progressViewStyle(.linear)
             }
             if busy.writes {
                 Text(L("写入过程中请不要弹出光盘或拔掉光驱。", "Don't eject the disc or unplug the drive while writing.")).font(.caption).foregroundStyle(.secondary)
             }
+            if let cancel {
+                let stopping = busy.cancel?.isCancelled == true
+                HStack {
+                    Spacer()
+                    Button(stopping ? L("正在取消…", "Cancelling…") : L("取消", "Cancel"), action: cancel)
+                        .keyboardShortcut(.cancelAction)
+                        .disabled(stopping)
+                }
+            }
         }
         .padding(20)
         .frame(width: 380)
         .interactiveDismissDisabled()
     }
-
-    private func fmt(_ n: UInt64) -> String { ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .file) }
 }
 
 struct CheckReportView: View {

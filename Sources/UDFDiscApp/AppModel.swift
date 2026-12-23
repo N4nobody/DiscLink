@@ -52,11 +52,47 @@ struct VolumeInfo {
 /// A long-running operation shown as a progress sheet.
 struct Busy {
     var title: String
+    /// Bytes handled so far; with two passes (write, then verify) every byte counts twice.
     var done: UInt64 = 0
     var total: UInt64 = 0
+    var passes: UInt64 = 1
     /// Show the "don't eject while writing" hint (only for operations that write).
     var writes = false
+    var verifying = false
+    /// nil when the operation can't be stopped.
+    var cancel: CancelToken?
+    var started = Date()
+
+    var fraction: Double? { total > 0 ? min(1, Double(done) / (Double(total) * Double(passes))) : nil }
+
+    /// A rough estimate, once there is enough progress to base one on.
+    var timeLeft: String? {
+        let elapsed = Date().timeIntervalSince(started)
+        guard let f = fraction, f > 0.02, f < 1, elapsed > 3 else { return nil }
+        let minutes = Int((elapsed / f * (1 - f) / 60).rounded(.up))
+        if minutes <= 1 { return L("剩余不到 1 分钟", "less than a minute left") }
+        if minutes < 60 { return L("约剩 \(minutes) 分钟", "about \(minutes) minutes left") }
+        return L("约剩 \(minutes / 60) 小时 \(minutes % 60) 分钟", "about \(minutes / 60) h \(minutes % 60) min left")
+    }
 }
+
+/// Handed to an operation on the I/O queue to report how far it is.
+struct ProgressReporter: @unchecked Sendable {
+    let update: (_ done: UInt64, _ verifying: Bool) -> Void
+    let setTotal: (UInt64) -> Void
+    func callAsFunction(_ done: UInt64, verifying: Bool = false) { update(done, verifying) }
+}
+
+/// Files being dragged from the list to the Finder. They are copied while the app stays usable.
+struct DragExport {
+    var name: String
+    var done: UInt64 = 0
+    var total: UInt64
+    var fraction: Double { total > 0 ? min(1, Double(done) / Double(total)) : 0 }
+}
+
+/// Collects results on the I/O queue; read only after the operation has finished.
+private final class Exported: @unchecked Sendable { var urls: [URL] = [] }
 
 /// Keeps a completed write distinct from a later verification or display failure.
 private struct OperationFailure: LocalizedError {
@@ -83,6 +119,8 @@ final class AppModel: ObservableObject {
     /// Title of the error alert; most errors are failed operations.
     @Published var errorTitle = L("操作失败", "Something Went Wrong")
     @Published var openError: String?
+    /// The disc or image that couldn't be opened isn't UDF, so it's one for the Finder.
+    @Published private(set) var foreignDisc = false
     @Published var checkReport: CheckReport?
     /// A write waiting for the one-time "real disc" confirmation.
     @Published var pendingWrite: (() -> Void)?
@@ -95,27 +133,31 @@ final class AppModel: ObservableObject {
     @Published private(set) var preparingImport = false
     @Published private(set) var importConflict: DiscImportConflict?
     @Published var applyChoiceToRemainder = false
+    @Published private(set) var dragExport: DragExport?
+    /// A local copy of a file on the disc, shown in Quick Look.
+    @Published var previewURL: URL?
     private var conflictResponse: CheckedContinuation<DiscImportChoice, Never>?
     private var importChoices: [DiscImportConflict.Kind: DiscImportChoice] = [:]
 
     /// The UDFVolume is not thread-safe: it is only ever touched on this queue.
     private let queue = DispatchQueue(label: "udfdisc.io", qos: .userInitiated)
     private var volume: UDFVolume?
-    private var dragExportSource: DragExportSource?
+    private var dragExportSource: CancelToken?
+    private var dragExportsPending = 0
+    private var importTask: Task<Void, Never>?
+    private var previewLoading = false
+    /// Previews already copied from the open disc, by path.
+    private var previews: [String: URL] = [:]
     private var confirmedRealDiscWrite = false
     private var timer: Timer?
-    // Auto-loading: a disc found in a drive is opened without a click, once per insertion.
-    /// Drives whose current disc was already opened, closed by the user, or passed over for an
-    /// image; cleared when the disc is taken out.
-    private var noAutoOpen = Set<UInt64>()
-    /// When we gave a drive back to macOS. For a few seconds after that it reports no disc
-    /// until macOS has mounted it again, which must not count as the disc being removed.
-    private var releasedAt: [UInt64: Date] = [:]
+    /// A disc found in a drive is opened without a click, once per insertion.
+    private var autoOpen = AutoOpenPolicy()
+    /// The drive whose disc is being opened right now (`volume` isn't set yet).
+    private var openingDrive: UInt64?
     private var launched = false
-    /// When each drive's current disc was first seen, so auto-loading waits for macOS to settle.
-    private var discSeenAt: [UInt64: Date] = [:]
 
     init() {
+        Self.removePreviews()   // left over from a previous run that didn't quit normally
         if let k = UserDefaults.standard.string(forKey: "sortKey").flatMap(EntrySort.init(rawValue:)) { sortKey = k }
         if UserDefaults.standard.object(forKey: "sortAscending") != nil {
             sortAscending = UserDefaults.standard.bool(forKey: "sortAscending")
@@ -128,6 +170,11 @@ final class AppModel: ObservableObject {
 
     var canWrite: Bool { info != nil && info?.readOnlyReason == nil && busy == nil && !preparingImport && pendingWrite == nil }
     var canRepairDirectory: Bool { canWrite }
+    /// A disc is open and no sheet, alert or operation is in the way: menu commands may act on it.
+    var acceptsCommands: Bool {
+        info != nil && busy == nil && !preparingImport && pendingWrite == nil && checkReport == nil && errorMessage == nil
+            && !askingFolderName && !confirmingDelete && !confirmingDirectoryRepair
+    }
     var pathComponents: [String] { path.split(separator: "/").map(String.init) }
 
     func refreshDrives() {
@@ -140,14 +187,12 @@ final class AppModel: ObservableObject {
             Task { await driveLost(open) }
             return
         }
-        for d in list {
-            if d.bsdName.isEmpty { discSeenAt[d.stableID] = nil }
-            else if discSeenAt[d.stableID] == nil { discSeenAt[d.stableID] = Date() }
-        }
-        let held = volume != nil ? currentDrive?.stableID : nil
-        for d in list where d.bsdName.isEmpty && d.stableID != held {
-            let justReleased = releasedAt[d.stableID].map { Date().timeIntervalSince($0) < 15 } ?? false
-            if !justReleased { noAutoOpen.remove(d.stableID) }   // the disc really is gone
+        let empty = autoOpen.update(list, held: openingDrive ?? (volume != nil ? currentDrive?.stableID : nil))
+        // The disc we couldn't open was taken out, so its error no longer applies.
+        if volume == nil, openingDrive == nil, busy == nil, let d = currentDrive, empty.contains(d.stableID) {
+            source = nil
+            openError = nil
+            foreignDisc = false
         }
         autoOpenIfNeeded()
     }
@@ -157,7 +202,7 @@ final class AppModel: ObservableObject {
     func didLaunch(openingImage: Bool) {
         launched = true
         if openingImage {
-            for d in drives where !d.bsdName.isEmpty { noAutoOpen.insert(d.stableID) }
+            for d in drives where !d.bsdName.isEmpty { autoOpen.markHandled(d.stableID) }
         }
         refreshDrives()
     }
@@ -166,13 +211,12 @@ final class AppModel: ObservableObject {
     private func autoOpenIfNeeded() {
         guard launched, busy == nil, !preparingImport else { return }
         if volume != nil, currentDrive != nil { return }          // already showing a disc
-        guard let d = drives.first(where: { !$0.bsdName.isEmpty && !noAutoOpen.contains($0.stableID) }) else { return }
-        // A disc that just went in is still being mounted by macOS; give it a moment.
-        if let seen = discSeenAt[d.stableID], Date().timeIntervalSince(seen) < 2 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { [weak self] in self?.autoOpenIfNeeded() }
-            return
+        switch autoOpen.next(drives) {
+        case .nothing: break
+        case .wait(let seconds):
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds + 0.2) { [weak self] in self?.autoOpenIfNeeded() }
+        case .open(let d): Task { await open(.drive(d)) }
         }
-        Task { await open(.drive(d)) }
     }
 
     // MARK: Background work
@@ -194,28 +238,42 @@ final class AppModel: ObservableObject {
 
     /// Reports the operation and its follow-up refresh together, without replacing
     /// the original failure or showing a second alert for the same operation.
-    private func perform(_ title: String, total: UInt64 = 0, writes: Bool = true,
-                         refreshFailureMessage: String? = nil,
-                         _ body: @escaping (UDFVolume, @escaping (UInt64) -> Void) throws -> Void) async {
-        guard let vol = volume else { return }
-        busy = Busy(title: title, total: total, writes: writes)
+    /// With `cancellable`, the sheet gets a Cancel button; the body then ends with `UDFCancelled`,
+    /// which isn't reported unless the body turns it into an `OperationFailure`.
+    @discardableResult
+    private func perform(_ title: String, total: UInt64 = 0, passes: UInt64 = 1, writes: Bool = true, cancellable: Bool = false,
+                         failureTitle: String? = nil, refreshFailureMessage: String? = nil,
+                         _ body: @escaping (UDFVolume, ProgressReporter) throws -> Void) async -> Bool {
+        guard let vol = volume else { return false }
+        let token = cancellable ? CancelToken() : nil
+        busy = Busy(title: title, total: total, passes: passes, writes: writes, cancel: token)
+        if writes { previews.removeAll() }   // the files they show may be replaced
         var last = Date.distantPast
-        let report: (UInt64) -> Void = { [weak self] done in
+        var wasVerifying = false
+        let report = ProgressReporter(update: { [weak self] done, verifying in
             // Called on the I/O queue; update the UI at most ten times a second.
             let now = Date()
-            guard now.timeIntervalSince(last) > 0.1 else { return }
+            guard verifying != wasVerifying || now.timeIntervalSince(last) > 0.1 else { return }
             last = now
-            DispatchQueue.main.async { self?.busy?.done = done }
-        }
+            wasVerifying = verifying
+            DispatchQueue.main.async { self?.busy?.done = done; self?.busy?.verifying = verifying }
+        }, setTotal: { [weak self] total in
+            DispatchQueue.main.async { self?.busy?.total = total; self?.busy?.started = Date() }
+        })
         var operationError: Error?
         var refreshError: Error?
         do {
-            try await run { _ in try body(vol, report) }
+            try await run { _ in
+                vol.isCancelled = token.map { t in { t.isCancelled } }
+                defer { vol.isCancelled = nil }
+                try body(vol, report)
+            }
         } catch {
             operationError = error
         }
-        do { try await refreshContents() } catch { refreshError = error }
+        if writes { do { try await refreshContents() } catch { refreshError = error } }
         busy = nil
+        if operationError is UDFCancelled { return false }
         if let error = operationError {
             let failure = error as? OperationFailure
             var message = error.localizedDescription
@@ -225,7 +283,7 @@ final class AppModel: ObservableObject {
                     message += "\n" + refreshError.localizedDescription
                 }
             }
-            errorTitle = failure?.title ?? L("操作未完成", "Operation Incomplete")
+            errorTitle = failure?.title ?? failureTitle ?? L("操作未完成", "Operation Incomplete")
             errorMessage = message
         } else if let error = refreshError {
             errorTitle = L("操作已完成，目录刷新失败", "Operation Completed, Folder Refresh Failed")
@@ -233,6 +291,13 @@ final class AppModel: ObservableObject {
                                                        "The operation completed, but the current folder could not be read again. Close and reopen the disc to check the result before repeating the operation."))
                 + "\n\n" + error.localizedDescription
         }
+        return operationError == nil
+    }
+
+    /// The Cancel button of the progress sheet.
+    func cancelOperation() {
+        if let token = busy?.cancel { token.cancel(); objectWillChange.send() }
+        else if busy == nil { importTask?.cancel() }
     }
 
     // MARK: Opening and closing
@@ -240,20 +305,22 @@ final class AppModel: ObservableObject {
     func open(_ s: Source) async {
         if source == s, volume != nil { return }
         switch s {
-        case .drive(let d): noAutoOpen.insert(d.stableID)
+        case .drive(let d): autoOpen.markHandled(d.stableID)
         case .image:
             // Choosing an image means not jumping back to a disc that is already in a drive.
-            for d in drives where !d.bsdName.isEmpty { noAutoOpen.insert(d.stableID) }
+            for d in drives where !d.bsdName.isEmpty { autoOpen.markHandled(d.stableID) }
         }
         await close()
         source = s
         openError = nil
+        foreignDisc = false
+        openingDrive = currentDrive?.stableID
         busy = Busy(title: L("正在读取光盘…", "Reading the disc…"))
-        defer { busy = nil }
+        defer { busy = nil; openingDrive = nil }
         do {
             let vol = try await run { _ in try Self.makeVolume(s) }
             volume = vol
-            dragExportSource = DragExportSource()
+            dragExportSource = CancelToken()
             path = ""
             do {
                 try await refreshContents()
@@ -262,7 +329,27 @@ final class AppModel: ObservableObject {
                     + "\n\n" + error.localizedDescription
             }
         } catch {
-            openError = L("打开光盘失败。", "Opening the disc failed.") + "\n\n" + error.localizedDescription
+            // The failed attempt has let go of the drive already; macOS mounts the disc again.
+            if let d = currentDrive { autoOpen.markReleased(d.stableID) }
+            foreignDisc = error is NotUDFError
+            openError = foreignDisc ? error.localizedDescription
+                : L("打开光盘失败。", "Opening the disc failed.") + "\n\n" + error.localizedDescription
+        }
+    }
+
+    /// Shows a disc or image that isn't for us where it does work: in the Finder.
+    func revealForeignDisc() {
+        switch source {
+        case .image(let url): NSWorkspace.shared.activateFileViewerSelecting([url])
+        case .drive(let d):
+            let bsd = drives.first { $0.stableID == d.stableID }?.bsdName ?? ""
+            if let mount = MountedVolumes.url(onDisk: bsd) {
+                NSWorkspace.shared.open(mount)
+            } else {
+                errorTitle = L("访达里还没有这张光盘", "The Disc Isn't in the Finder Yet")
+                errorMessage = L("macOS 可能还在载入它，请过几秒再试。空白光盘不会出现在访达里。", "macOS may still be loading it; try again in a few seconds. Blank discs don't show up in the Finder.")
+            }
+        case nil: break
         }
     }
 
@@ -289,8 +376,10 @@ final class AppModel: ObservableObject {
         confirmingDirectoryRepair = false
         dragExportSource?.cancel()
         dragExportSource = nil
+        previewURL = nil
+        previews.removeAll()
         guard let vol = volume else { return }
-        if let d = currentDrive { releasedAt[d.stableID] = Date() }
+        if let d = currentDrive { autoOpen.markReleased(d.stableID) }
         volume = nil
         info = nil
         entries = []
@@ -319,11 +408,14 @@ final class AppModel: ObservableObject {
             confirmingDirectoryRepair = false
             dragExportSource?.cancel()
             dragExportSource = nil
+            previewURL = nil
+            previews.removeAll()
             volume = nil
             info = nil
             entries = []
             selection = []
             openError = nil
+            foreignDisc = false
             source = nil
             confirmedRealDiscWrite = false
         }
@@ -335,7 +427,7 @@ final class AppModel: ObservableObject {
                     })
                 }
             }
-            noAutoOpen.remove(drive.stableID)   // the next disc put in gets opened again
+            autoOpen.markEjected(drive.stableID)   // the next disc put in gets opened again
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -346,19 +438,22 @@ final class AppModel: ObservableObject {
         await close()
         source = nil
         openError = nil
+        foreignDisc = false
         errorTitle = L("光驱已断开", "Drive Disconnected")
         errorMessage = L("“\(drive.displayName)”断开了连接。重新接好后，光盘会自动载入。", "“\(drive.displayName)” was disconnected. Once it's connected again, the disc opens automatically.")
     }
 
     /// Closes whatever is open and clears the sidebar selection.
     func closeSource() async {
-        if let d = currentDrive { noAutoOpen.insert(d.stableID) }   // stay closed until the disc changes
+        if let d = currentDrive { autoOpen.markHandled(d.stableID) }   // stay closed until the disc changes
         await close()
         source = nil
         openError = nil
+        foreignDisc = false
     }
 
     func closeSynchronously() {
+        Self.removePreviews()
         dragExportSource?.cancel()
         dragExportSource = nil
         guard let vol = volume else { return }
@@ -420,12 +515,77 @@ final class AppModel: ObservableObject {
     }
 
     func goUp() async {
+        guard !pathComponents.isEmpty else { return }
+        let left = path
         await go(to: pathComponents.dropLast().joined(separator: "/"))
+        if entries.contains(where: { $0.id == left }) { selection = [left] }   // like the Finder
     }
 
+    /// Opens a folder, or previews a file.
     func activate(_ ids: Set<UDFEntry.ID>) async {
-        guard ids.count == 1, let e = entries.first(where: { ids.contains($0.id) }), e.isDirectory else { return }
-        await go(to: e.path)
+        guard busy == nil, ids.count == 1, let e = entries.first(where: { ids.contains($0.id) }) else { return }
+        if e.isDirectory { await go(to: e.path) } else { await preview(e) }
+    }
+
+    // MARK: Preview
+
+    /// The one selected file, if that's what is selected.
+    var previewableEntry: UDFEntry? {
+        let items = selectedEntries
+        return items.count == 1 && !items[0].isDirectory ? items[0] : nil
+    }
+
+    private nonisolated static var previewFolder: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("DiscLink-Preview", isDirectory: true)
+    }
+
+    private nonisolated static func removePreviews() { try? FileManager.default.removeItem(at: previewFolder) }
+
+    /// Copies the file to a temporary folder and shows it in Quick Look. The copy is read-only,
+    /// so nobody edits it believing the change ends up on the disc.
+    func preview(_ e: UDFEntry) async {
+        guard busy == nil, !preparingImport, !previewLoading, let vol = volume, !e.isDirectory else { return }
+        if let ready = previews[e.path], FileManager.default.fileExists(atPath: ready.path) { previewURL = ready; return }
+        previewLoading = true
+        defer { previewLoading = false }
+        let token = CancelToken()
+        // Small files open at once; the progress sheet only appears when it takes a moment.
+        // Another operation may have started by then: its sheet is not ours to replace or close.
+        let sheet = Task {
+            try await Task.sleep(for: .milliseconds(400))
+            if busy == nil { busy = Busy(title: L("正在读取“\(e.name)”…", "Reading “\(e.name)”…"), total: e.size, cancel: token) }
+        }
+        var last = Date.distantPast
+        let result: Result<URL, Error>
+        do {
+            result = .success(try await run { [weak self] _ in
+                vol.isCancelled = { token.isCancelled }
+                defer { vol.isCancelled = nil }
+                let folder = Self.previewFolder.appendingPathComponent(UUID().uuidString, isDirectory: true)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let copy = folder.appendingPathComponent(e.name)
+                do {
+                    try vol.exportSafely(e, to: copy, progress: { done in
+                        let now = Date()
+                        guard now.timeIntervalSince(last) > 0.1 else { return }
+                        last = now
+                        DispatchQueue.main.async { if self?.busy?.cancel === token { self?.busy?.done = done } }
+                    })
+                } catch { try? FileManager.default.removeItem(at: folder); throw error }
+                try? FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: copy.path)
+                return copy
+            })
+        } catch { result = .failure(error) }
+        sheet.cancel()
+        if busy?.cancel === token { busy = nil }
+        guard volume === vol else { return }
+        switch result {
+        case .success(let copy): previews[e.path] = copy; previewURL = copy
+        case .failure(is UDFCancelled): break
+        case .failure(let error):
+            errorTitle = L("无法预览“\(e.name)”", "Can't Preview “\(e.name)”")
+            errorMessage = error.localizedDescription
+        }
     }
 
     // MARK: Writing
@@ -462,7 +622,7 @@ final class AppModel: ObservableObject {
         guardWrite { [self] in
             guard canWrite, volume === destination, path == folder else { return }
             preparingImport = true
-            Task { await performAdd(urls, into: folder, on: destination) }
+            importTask = Task { await performAdd(urls, into: folder, on: destination); importTask = nil }
         }
     }
 
@@ -499,7 +659,7 @@ final class AppModel: ObservableObject {
                 guard self.volume === destination, self.path == folder else { return .cancel }
                 return await self.chooseImportAction(conflict)
             })
-            guard let plan, !plan.isEmpty, volume === destination, path == folder else { return }
+            guard let plan, !plan.isEmpty, !Task.isCancelled, volume === destination, path == folder else { return }
             groups = plan
         } catch {
             errorTitle = L("无法准备添加文件", "Could Not Prepare the Import")
@@ -510,9 +670,10 @@ final class AppModel: ObservableObject {
         let title = groups.count == 1
             ? L("正在写入“\((groups[0].target as NSString).lastPathComponent)”…", "Writing “\((groups[0].target as NSString).lastPathComponent)”…")
             : L("正在写入 \(groups.count) 项…", "Writing \(groups.count) items…")
-        await perform(title, total: total,
+        let writeOnce = info?.isWriteOnce == true
+        await perform(title, total: total, passes: 2, cancellable: true,
                       refreshFailureMessage: L("所选项目已写入并通过校验，但目录列表刷新失败。不要重复添加；请关闭并重新打开光盘，检查已写入的项目。",
-                                               "The selected items were written and verified, but the folder list could not be refreshed. Do not add them again; close and reopen the disc to check the written items.")) { v, progress in
+                                               "The selected items were written and verified, but the folder list could not be refreshed. Do not add them again; close and reopen the disc to check the written items.")) { v, report in
             try DiscImportPlanner.validateSources(groups)
             do {
                 try v.checkImportCapacity(groups)
@@ -520,7 +681,7 @@ final class AppModel: ObservableObject {
                 throw OperationFailure(title: L("空间不足，未开始写入", "Not Enough Space — Nothing Was Written"),
                                        message: error.localizedDescription)
             }
-            var done: UInt64 = 0
+            var done: UInt64 = 0   // written plus verified
             for (index, group) in groups.enumerated() {
                 let name = (group.target as NSString).lastPathComponent
                 let start = done
@@ -533,17 +694,26 @@ final class AppModel: ObservableObject {
                     batchSummary += L("\n其余 \(remaining) 个所选项目尚未开始。", "\nThe remaining \(remaining) selected items have not been started.")
                 }
                 do {
-                    try v.applyImport(group) { n in progress(start + n) }
+                    try v.checkCancelled()
+                    try v.applyImport(group) { n in report(start + n) }
+                } catch is UDFCancelled {
+                    var message = L("“\(name)”没有写入，光盘上不会留下不完整的文件。", "“\(name)” was not written, and no incomplete file is left on the disc.")
+                    if index > 0 { message += "\n" + L("在它之前的 \(index) 项已经写入并通过校验，会保留。", "The \(index) items before it were written and verified, and stay on the disc.") }
+                    if writeOnce { message += "\n\n" + L("这是一次性写入盘，已经刻录的部分会占用一些空间，不能收回。", "This is a write-once disc: what was already recorded takes up some space that can't be reclaimed.") }
+                    throw OperationFailure(title: L("已取消写入", "Writing Cancelled"), message: message)
                 } catch {
                     throw OperationFailure(title: L("写入未完成", "Write Incomplete"),
                                            message: L("“\(name)”的写入未完成，无法确认该项目的最终状态。请重新打开光盘检查后再决定是否重试。",
                                                       "Writing “\(name)” did not complete, so its final state is unconfirmed. Reopen the disc and check it before deciding whether to retry.")
                                             + batchSummary + "\n\n" + error.localizedDescription)
                 }
-                done = start + group.byteCount
+                done = start + 2 * group.byteCount
                 let matches: Bool
                 do {
-                    matches = try v.verifyImport(group)
+                    matches = try v.verifyImport(group) { n in report(start + group.byteCount + n, verifying: true) }
+                } catch is UDFCancelled {
+                    throw OperationFailure(title: L("已写入，跳过了校验", "Written, Verification Skipped"),
+                                           message: L("“\(name)”已经写入光盘，只是没有核对完内容。", "“\(name)” was written to the disc, but its contents weren't fully compared.") + batchSummary)
                 } catch {
                     throw OperationFailure(title: L("已写入，校验未完成", "Written, Verification Incomplete"),
                                            message: L("“\(name)”已写入，但写后校验未能完成。不要重复添加；请关闭并重新打开光盘，再检查或导出该项目。",
@@ -617,24 +787,47 @@ final class AppModel: ObservableObject {
                 .allSatisfy({ UDFVolume.isSafeExportName(String($0)) }) else { return nil }
         return { [weak self] destination, completion in
             Task { @MainActor [weak self] in
-                guard let self, self.volume === capturedVolume,
-                      self.dragExportSource === capturedSource, !capturedSource.isCancelled else {
+                guard !capturedSource.isCancelled else { completion(CocoaError(.userCancelled)); return }
+                guard let self, self.volume === capturedVolume, self.dragExportSource === capturedSource else {
                     completion(UDFError(L("原光盘已关闭或更换，请重新拖动", "The original disc was closed or changed; drag the item again")))
                     return
                 }
+                self.dragExportsPending += 1
+                if self.dragExport == nil { self.dragExport = DragExport(name: entry.name, total: entry.isDirectory ? 0 : entry.size) }
                 self.queue.async {
+                    var last = Date.distantPast
                     let error: Error?
                     do {
-                        try capturedVolume.exportSafely(entry, to: destination,
-                                                        isCancelled: { capturedSource.isCancelled })
+                        let total = capturedSource.isCancelled ? 0 : try Self.discSize(entry, in: capturedVolume)
+                        DispatchQueue.main.async { if self.dragExport != nil { self.dragExport = DragExport(name: entry.name, total: total) } }
+                        try capturedVolume.exportSafely(entry, to: destination, isCancelled: { capturedSource.isCancelled }, progress: { done in
+                            let now = Date()
+                            guard now.timeIntervalSince(last) > 0.1 else { return }
+                            last = now
+                            DispatchQueue.main.async { self.dragExport?.done = done }
+                        })
                         error = nil
                     } catch let failure {
-                        error = failure
+                        error = capturedSource.isCancelled ? CocoaError(.userCancelled) : failure
                     }
-                    DispatchQueue.main.async { completion(error) }
+                    DispatchQueue.main.async {
+                        self.dragExportsPending -= 1
+                        if self.dragExportsPending == 0 { self.dragExport = nil }
+                        if let error, !capturedSource.isCancelled {
+                            self.errorTitle = L("没能把“\(entry.name)”拷贝到 Mac", "“\(entry.name)” Couldn't Be Copied to This Mac")
+                            self.errorMessage = error.localizedDescription
+                        }
+                        completion(error)
+                    }
                 }
             }
         }
+    }
+
+    /// Stops all files being dragged out; the disc stays open for the next drag.
+    func cancelDragExports() {
+        dragExportSource?.cancel()
+        if volume != nil { dragExportSource = CancelToken() }
     }
 
     func exportPanel(_ items: [UDFEntry]) {
@@ -646,28 +839,40 @@ final class AppModel: ObservableObject {
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let folder = panel.url else { return }
+        let exported = Exported()
         Task {
-            let total = (try? await run { v in try items.reduce(UInt64(0)) { $0 + (try Self.discSize($1, in: v!)) } }) ?? 0
-            await perform(L("正在导出…", "Exporting…"), total: total, writes: false) { v, progress in
+            let finished = await perform(L("正在导出…", "Exporting…"), writes: false, cancellable: true,
+                                         failureTitle: L("导出未完成", "Export Incomplete")) { v, report in
+                let sizes = try items.map { try Self.discSize($0, in: v) }
+                report.setTotal(sizes.reduce(0, &+))
                 var done: UInt64 = 0
-                for e in items {
+                for (e, size) in zip(items, sizes) {
                     let start = done
                     let dest = Self.uniqueURL(folder.appendingPathComponent(e.name))
-                    try v.export(e.path, to: dest) { n in progress(start + n) }
-                    done = start + (try Self.discSize(e, in: v))
+                    try v.export(e.path, to: dest) { n in report(start + n) }
+                    exported.urls.append(dest)
+                    done = start + size
                 }
             }
-            NSWorkspace.shared.activateFileViewerSelecting([folder])
+            if finished { NSWorkspace.shared.activateFileViewerSelecting(exported.urls) }
         }
     }
 
     func runCheck() async {
         guard volume != nil else { return }
-        busy = Busy(title: L("正在检查光盘…", "Checking the disc…"))
+        let token = CancelToken()
+        busy = Busy(title: L("正在检查光盘…", "Checking the disc…"), cancel: token)
         var checkError: Error?
-        do { checkReport = try await run { v in try v!.check() } } catch { checkError = error }
+        do {
+            checkReport = try await run { v in
+                guard let v else { throw UDFCancelled() }
+                v.isCancelled = { token.isCancelled }
+                defer { v.isCancelled = nil }
+                return try v.check()
+            }
+        } catch { checkError = error }
         busy = nil
-        if let error = checkError {
+        if let error = checkError, !(error is UDFCancelled) {
             errorTitle = L("光盘检查未完成", "Disc Check Incomplete")
             errorMessage = error.localizedDescription
         }
@@ -676,8 +881,9 @@ final class AppModel: ObservableObject {
     // MARK: Sizes
 
     private nonisolated static func discSize(_ e: UDFEntry, in v: UDFVolume) throws -> UInt64 {
+        try v.checkCancelled()
         guard e.isDirectory else { return e.size }
-        return try v.list(e.path).reduce(UInt64(0)) { $0 + (try discSize($1, in: v)) }
+        return try v.list(e.path).reduce(UInt64(0)) { $0 &+ (try discSize($1, in: v)) }
     }
 
     private nonisolated static func uniqueURL(_ url: URL) -> URL {
@@ -689,5 +895,23 @@ final class AppModel: ObservableObject {
             if !FileManager.default.fileExists(atPath: candidate.path) { return candidate }
         }
         return url
+    }
+}
+
+/// Where macOS has mounted a disk.
+enum MountedVolumes {
+    /// The mount point of `bsd` (like "disk4") or of one of its slices.
+    static func url(onDisk bsd: String) -> URL? {
+        guard !bsd.isEmpty else { return nil }
+        var list: UnsafeMutablePointer<statfs>?
+        let count = Int(getmntinfo(&list, MNT_NOWAIT))
+        guard let list else { return nil }
+        for i in 0 ..< count {
+            var fs = list[i]
+            let device = withUnsafeBytes(of: &fs.f_mntfromname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+            guard device == "/dev/" + bsd || device.hasPrefix("/dev/" + bsd + "s") else { continue }
+            return URL(fileURLWithPath: withUnsafeBytes(of: &fs.f_mntonname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) })
+        }
+        return nil
     }
 }
