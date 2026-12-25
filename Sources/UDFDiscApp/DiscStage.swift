@@ -1,36 +1,87 @@
 import SwiftUI
 import UDFKit
 
-/// No disc is open: say what to do next, what is being read, or why it didn't work.
+/// No disc is open. While there is none, a big one rises from the bottom of the window like an
+/// invitation; once there is one, it moves to the middle, and the text says what is being read
+/// or why it didn't work.
 struct DiscStage: View {
     @EnvironmentObject var model: AppModel
+    @StateObject private var light = DiscLight()
+    @StateObject private var stage = StageState()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(spacing: 0) {
-            DiscArt(look: hasDisc ? .disc : .outline, fraction: model.busy?.fraction, working: model.busy != nil)
-                .frame(width: 168, height: 168)
-                .overlay(alignment: .bottomTrailing) { badge }
-                .padding(.bottom, 22)
-            if let busy = model.busy {
-                working(busy)
-            } else if model.foreignDisc {
-                foreign
-            } else if model.interruptedDisc {
-                interrupted
-            } else if let error = model.openError {
-                message(L("无法读取这张光盘", "Can't Read This Disc"), error) {
-                    if let s = model.source { button(L("重试", "Try Again"), main: true) { Task { await model.open(s) } } }
-                }
-            } else {
-                start
+        GeometryReader { g in
+            let place = Placement(window: g.size, waiting: waiting, risen: stage.risen, targeted: stage.targeted)
+            ZStack(alignment: .top) {
+                DiscAura().frame(width: place.disc * 1.24, height: place.disc * 1.24)
+                    .position(x: g.size.width / 2, y: place.center)
+                    .opacity(waiting ? 1 : 0.55)
+                DiscArt(fraction: model.busy?.fraction, working: model.busy != nil, showsRing: !waiting, light: light)
+                    .overlay(alignment: .bottomTrailing) { badge }
+                    .frame(width: place.disc, height: place.disc)
+                    .position(x: g.size.width / 2, y: place.center)
+                text.frame(width: g.size.width, height: place.textHeight, alignment: waiting ? .center : .top)
+                    .offset(y: place.textTop)
             }
+            .contentShape(.rect)
         }
-        .padding(32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(reduceMotion ? nil : .spring(duration: 0.75, bounce: 0.18), value: waiting)
+        .animation(reduceMotion ? nil : .spring(duration: 0.4, bounce: 0.3), value: stage.targeted)
         .background { DiscGlow(height: 340) }
+        .overlay { if stage.targeted { DropHighlight().allowsHitTesting(false).ignoresSafeArea() } }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard !model.isWorking, let url = urls.lazy.map({ ($0 as NSURL).filePathURL ?? $0 }).first(where: { $0.isFileURL && !$0.hasDirectoryPath }) else { return false }
+            model.addImage(url)
+            return true
+        } isTargeted: { stage.targeted = $0 && !model.isWorking }
+        .onAppear {
+            guard !stage.risen else { return }
+            withAnimation(reduceMotion ? nil : .spring(duration: 1.1, bounce: 0.16)) { stage.risen = true }
+        }
     }
 
-    private var hasDisc: Bool { model.busy != nil || model.source != nil || model.drives.contains(where: \.hasDisc) }
+    /// Nothing to show yet, neither a disc nor a message about one.
+    private var waiting: Bool { model.busy == nil && model.source == nil && model.openError == nil && !model.drives.contains(where: \.hasDisc) }
+
+    /// Where things go. The big disc takes the lower half, whatever the window's shape.
+    private struct Placement {
+        let disc, center, textTop, textHeight: CGFloat
+
+        init(window: CGSize, waiting: Bool, risen: Bool, targeted: Bool) {
+            if waiting {
+                disc = min(window.width * 0.94, window.height * 1.12)
+                let top = window.height * (risen ? (targeted ? 0.45 : 0.50) : 1.05)
+                center = top + disc / 2
+                textTop = 0
+                textHeight = window.height * 0.50
+            } else {
+                disc = min(220, max(150, window.height * 0.34))
+                let text: CGFloat = 170   // about what a message with its buttons needs
+                let top = max(8, (window.height - disc - 24 - text) / 2 - 12)
+                center = top + disc / 2
+                textTop = top + disc + 24
+                textHeight = max(text, window.height - textTop)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var text: some View {
+        if let busy = model.busy {
+            working(busy)
+        } else if model.foreignDisc {
+            foreign
+        } else if model.interruptedDisc {
+            interrupted
+        } else if let error = model.openError {
+            message(L("无法读取这张光盘", "Can't Read This Disc"), error) {
+                if let s = model.source { button(L("重试", "Try Again"), main: true) { Task { await model.open(s) } } }
+            }
+        } else {
+            start
+        }
+    }
 
     @ViewBuilder
     private var badge: some View {
@@ -51,17 +102,25 @@ struct DiscStage: View {
                 openImage
             }
         } else if let d = model.drives.first {
-            message(L("放入光盘，会自动打开", "Insert a Disc to Open It"), formats) {
+            welcome(L("放入光盘", "Insert a Disc")) {
                 button(L("打开托盘", "Open Tray"), main: true) { Task { await model.eject(d) } }
                 openImage
             }
         } else {
-            message(L("连接光驱，或打开一个光盘镜像", "Connect a Drive or Open a Disc Image"), formats) { openImage }
+            welcome(L("接上光驱，放入光盘", "Connect a Drive, Insert a Disc")) { openImage }
         }
     }
 
-    private var formats: String {
-        L("支持 Windows“类似于 USB 闪存驱动器”格式的光盘", "Works with discs formatted in Windows as “Like a USB flash drive”")
+    private func welcome(_ title: String, @ViewBuilder actions: () -> some View) -> some View {
+        VStack(spacing: 10) {
+            Text(stage.targeted ? L("松开，打开这个镜像", "Drop to Open This Image") : title).font(.system(size: 34, weight: .bold))
+            Text(L("Windows“类似于 USB 闪存驱动器”格式的光盘会自动打开，镜像文件可以直接拖进来。",
+                   "Discs formatted in Windows as “Like a USB flash drive” open by themselves. Disc images can be dropped here."))
+                .foregroundStyle(.secondary).frame(maxWidth: 560)
+            HStack(spacing: 10) { actions() }.controlSize(.extraLarge).glassGroup().padding(.top, 14)
+        }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 32)
     }
 
     private var openImage: some View { button(L("打开镜像…", "Open Disc Image…"), main: model.drives.isEmpty) { model.openImagePanel() } }
@@ -109,10 +168,34 @@ struct DiscStage: View {
             HStack(spacing: 10) { actions() }.controlSize(.large).glassGroup().padding(.top, 12)
         }
         .multilineTextAlignment(.center)
+        .padding(.horizontal, 32)
     }
 
     @ViewBuilder
     private func button(_ title: String, main: Bool = false, _ run: @escaping () -> Void) -> some View {
         if main { Button(title, action: run).prominentButton() } else { Button(title, action: run).glassButton() }
+    }
+}
+
+@MainActor
+private final class StageState: ObservableObject {
+    @Published var risen = false
+    @Published var targeted = false
+}
+
+/// The colors the disc throws onto the wall behind it.
+private struct DiscAura: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        GeometryReader { g in
+            Circle()
+                .fill(AngularGradient(colors: [.purple, .blue, .cyan, .mint, .orange, .pink, .purple], center: .center, angle: .degrees(150)))
+                .padding(g.size.width * 0.07)
+                .blur(radius: g.size.width * 0.07)
+                .opacity(colorScheme == .dark ? 0.50 : 0.42)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

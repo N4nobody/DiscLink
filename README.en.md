@@ -34,7 +34,7 @@ On real drives only DVD-R has been tested so far, see [Test status](#test-status
 **Opening and closing**
 
 - A disc in a drive opens automatically, whether it was already there when the app starts or you insert it while the app is running. After “Close Disc” it stays closed until you insert another disc (or eject and reinsert it).
-- The menu at the top center shows which drive or image is in use. Click it to switch to another drive, or to open a disc image with “Open Disc Image…” (an image path given on the command line takes priority).
+- The menu at the top center shows which drive or image is in use. Click it to switch to another drive, or to open a disc image with “Open Disc Image…”. While no disc is open you can also drop an image into the window (an image path given on the command line takes priority).
 - While the app has a disc open it holds the drive exclusively, so the disc doesn't appear in the Finder. To use it there, choose “Close Disc” (⇧⌘W) or quit the app; macOS then mounts it again.
 - Eject: the Eject button next to the disc, the menu at the top center, or File › Eject Disc (⌘E). With no disc in the drive, click Open Tray.
 
