@@ -89,13 +89,26 @@ struct ContentView: View {
                     .disabled(model.pathComponents.isEmpty || model.isWorking)
             }
         }
-        ToolbarItem(placement: .principal) { SourceMenu() }
-        if model.info != nil {
+        if model.info == nil {
+            placeholder
+        } else {
+            ToolbarItem(placement: .principal) { SourceMenu() }
             ToolbarItem(placement: .primaryAction) {
                 FilterField(text: $model.filter).frame(width: 170).disabled(model.isWorking)
             }
             groupSpacer
             ToolbarItem(placement: .primaryAction) { MoreMenu() }
+        }
+    }
+
+    /// The start page has its menu on the page. Without any item the title bar would get lower,
+    /// and the window buttons would jump whenever a disc opens or closes.
+    @ToolbarContentBuilder
+    private var placeholder: some ToolbarContent {
+        if #available(macOS 26.0, *) {
+            ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) }.sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) }
         }
     }
 

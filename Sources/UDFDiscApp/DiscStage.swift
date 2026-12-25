@@ -18,14 +18,21 @@ struct DiscStage: View {
                     .position(x: g.size.width / 2, y: place.center)
                     .opacity(waiting ? 1 : 0.55)
                 DiscArt(fraction: model.busy?.fraction, working: model.busy != nil, showsRing: !waiting, light: light)
-                    .overlay(alignment: .bottomTrailing) { badge }
+                    .overlay(alignment: .bottomTrailing) { badge.modifier(Appearing(visible: hasProblem, after: arrival, leaving: nil)) }
                     .frame(width: place.disc, height: place.disc)
                     .position(x: g.size.width / 2, y: place.center)
-                text.frame(width: g.size.width, height: place.textHeight, alignment: waiting ? .center : .top)
-                    .offset(y: place.textTop)
+                let settled = Placement(window: g.size, waiting: false, risen: true, targeted: false)
+                invitation.frame(width: g.size.width, height: g.size.height * 0.50 - Placement.titlebar).offset(y: Placement.titlebar)
+                    .modifier(Appearing(visible: waiting, after: arrival))
+                ZStack(alignment: .top) {
+                    text.frame(width: g.size.width, height: max(0, g.size.height - settled.textTop), alignment: .top).offset(y: settled.textTop)
+                    sourceMenu.position(x: g.size.width / 2, y: settled.menu)
+                }
+                .modifier(Appearing(visible: !waiting, after: arrival))
             }
             .contentShape(.rect)
         }
+        .ignoresSafeArea()
         .animation(reduceMotion ? nil : .spring(duration: 0.75, bounce: 0.18), value: waiting)
         .animation(reduceMotion ? nil : .spring(duration: 0.4, bounce: 0.3), value: stage.targeted)
         .background { DiscGlow(height: 340) }
@@ -44,24 +51,42 @@ struct DiscStage: View {
     /// Nothing to show yet, neither a disc nor a message about one.
     private var waiting: Bool { model.busy == nil && model.source == nil && model.openError == nil && !model.drives.contains(where: \.hasDisc) }
 
-    /// Where things go. The big disc takes the lower half, whatever the window's shape.
+    /// How long the disc takes to get to its place; the text waits for it.
+    private var arrival: Double { reduceMotion ? 0 : 0.4 }
+
+    /// Fades in once the disc is there, and out right away, so nothing is ever drawn across it.
+    private struct Appearing: ViewModifier {
+        let visible: Bool
+        let after: Double
+        var leaving: Animation? = .easeOut(duration: 0.1)
+
+        func body(content: Content) -> some View {
+            content
+                .opacity(visible ? 1 : 0)
+                .animation(visible ? .easeOut(duration: 0.3).delay(after) : leaving, value: visible)
+                .allowsHitTesting(visible)
+                .disabled(!visible)
+                .accessibilityHidden(!visible)
+        }
+    }
+
+    /// Where things go. Everything hangs on the height of the window, so the picture stays the
+    /// same whatever its shape: the big disc always starts halfway down and shows its hole above
+    /// the bottom edge, and the smaller one always sits at the same level.
     private struct Placement {
-        let disc, center, textTop, textHeight: CGFloat
+        static let titlebar: CGFloat = 52
+        let disc, center: CGFloat
+        /// Around the smaller disc: the drive menu above it, the text below.
+        var menu: CGFloat { center - disc / 2 - 42 }
+        var textTop: CGFloat { center + disc / 2 + 24 }
 
         init(window: CGSize, waiting: Bool, risen: Bool, targeted: Bool) {
             if waiting {
-                disc = min(window.width * 0.94, window.height * 1.12)
-                let top = window.height * (risen ? (targeted ? 0.45 : 0.50) : 1.05)
-                center = top + disc / 2
-                textTop = 0
-                textHeight = window.height * 0.50
+                disc = window.height * 0.78
+                center = window.height * (risen ? (targeted ? 0.46 : 0.50) : 1.05) + disc / 2
             } else {
-                disc = min(220, max(150, window.height * 0.34))
-                let text: CGFloat = 170   // about what a message with its buttons needs
-                let top = max(8, (window.height - disc - 24 - text) / 2 - 12)
-                center = top + disc / 2
-                textTop = top + disc + 24
-                textHeight = max(text, window.height - textTop)
+                disc = min(220, max(150, window.height * 0.30))
+                center = window.height * 0.37
             }
         }
     }
@@ -78,30 +103,27 @@ struct DiscStage: View {
             message(L("无法读取这张光盘", "Can't Read This Disc"), error) {
                 if let s = model.source { button(L("重试", "Try Again"), main: true) { Task { await model.open(s) } } }
             }
-        } else {
-            start
-        }
-    }
-
-    @ViewBuilder
-    private var badge: some View {
-        if model.busy == nil, model.interruptedDisc || (model.openError != nil && !model.foreignDisc) {
-            Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor).font(.system(size: 34))
-                .shadow(color: .black.opacity(0.2), radius: 3, y: 1)
-        }
-    }
-
-    // MARK: States
-
-    @ViewBuilder
-    private var start: some View {
-        if let d = model.drives.first(where: \.hasDisc) {
+        } else if let d = model.drives.first(where: \.hasDisc) {
             message(L("光驱里有一张光盘", "There's a Disc in the Drive"), d.displayName) {
                 button(L("打开光盘", "Open Disc"), main: true) { Task { await model.open(.drive(d)) } }
                 button(L("推出", "Eject")) { Task { await model.eject(d) } }
                 openImage
             }
-        } else if let d = model.drives.first {
+        }
+    }
+
+    private var hasProblem: Bool { model.busy == nil && (model.interruptedDisc || (model.openError != nil && !model.foreignDisc)) }
+
+    private var badge: some View {
+        Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor).font(.system(size: 34))
+            .shadow(color: .black.opacity(0.2), radius: 3, y: 1)
+    }
+
+    // MARK: States
+
+    @ViewBuilder
+    private var invitation: some View {
+        if let d = model.drives.first {
             welcome(L("放入光盘", "Insert a Disc")) {
                 button(L("打开托盘", "Open Tray"), main: true) { Task { await model.eject(d) } }
                 openImage
@@ -113,11 +135,12 @@ struct DiscStage: View {
 
     private func welcome(_ title: String, @ViewBuilder actions: () -> some View) -> some View {
         VStack(spacing: 10) {
+            sourceMenu.padding(.bottom, 6)
             Text(stage.targeted ? L("松开，打开这个镜像", "Drop to Open This Image") : title).font(.system(size: 34, weight: .bold))
             Text(L("Windows“类似于 USB 闪存驱动器”格式的光盘会自动打开，镜像文件可以直接拖进来。",
-                   "Discs formatted in Windows as “Like a USB flash drive” open by themselves. Disc images can be dropped here."))
-                .foregroundStyle(.secondary).frame(maxWidth: 560)
-            HStack(spacing: 10) { actions() }.controlSize(.extraLarge).glassGroup().padding(.top, 14)
+                   "Discs formatted in Windows as “Like a USB flash drive” open automatically. Or drop an image here."))
+                .foregroundStyle(.secondary).frame(maxWidth: 620)
+            HStack(spacing: 10) { actions() }.controlSize(.extraLarge).glassGroup().padding(.top, 10)
         }
         .multilineTextAlignment(.center)
         .padding(.horizontal, 32)
@@ -160,6 +183,11 @@ struct DiscStage: View {
     }
 
     // MARK: Pieces
+
+    /// Belongs to the page here; next to the files it is in the toolbar.
+    private var sourceMenu: some View {
+        SourceMenu().menuStyle(.button).glassButton().controlSize(.large).fixedSize()
+    }
 
     private func message(_ title: String, _ detail: String, @ViewBuilder actions: () -> some View) -> some View {
         VStack(spacing: 8) {
