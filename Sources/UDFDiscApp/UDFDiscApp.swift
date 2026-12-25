@@ -21,6 +21,11 @@ struct UDFDiscApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var model = AppModel()
 
+    init() {
+        // An image path on the command line is ours to open. AppKit would take it for a document and show no window.
+        UserDefaults.standard.register(defaults: ["NSTreatUnknownArgumentsAsOpen": "NO"])
+    }
+
     var body: some Scene {
         Window(AppName.display, id: "main") {
             ContentView()
