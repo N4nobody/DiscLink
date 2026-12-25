@@ -20,6 +20,14 @@ public struct NotUDFError: Error, LocalizedError {
     public var errorDescription: String? { message }
 }
 
+/// A write-once disc whose newest file table (VAT) isn't where it belongs, at the end. That is
+/// what an interrupted write leaves behind; `UDFVolume.recover` looks further back.
+public struct MissingVATError: Error, LocalizedError {
+    public var errorDescription: String? {
+        L("光盘末尾没有找到文件目录（虚拟分配表 VAT），上次写入可能中途中断了", "There is no file table (virtual allocation table, VAT) at the end of the disc; the last write was probably interrupted")
+    }
+}
+
 // MARK: - Little-endian access on byte arrays
 
 extension Array where Element == UInt8 {

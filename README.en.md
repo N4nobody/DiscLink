@@ -49,7 +49,7 @@ On real drives only DVD-R has been tested so far, see [Test status](#test-status
 - Drag files or folders from the Finder onto the file list, including its empty space, to copy them into the current folder, or use “Add Files”. The space for the whole batch is worked out before writing begins, and everything written is read back and verified.
 - For matching filenames, choose Replace, Keep Both or Skip; Keep Both previews the new name, such as “Report 2.docx”. Matching folders can be merged, with a separate choice for conflicting files inside. A choice can apply to later conflicts of the same type.
 - Writing can be cancelled: the item being written won't appear on the disc, and items finished before it stay. On write-once discs, what was already recorded can't be reclaimed and takes up some space.
-- Don't cut the power or unplug the drive while writing. If a larger write is interrupted that way, a write-once disc may no longer open (no virtual allocation table found), and DiscLink can't repair such a disc yet. To stop, use Cancel.
+- Don't cut the power or unplug the drive while writing; to stop, use Cancel. If it does happen, see [Discs with an interrupted write](#discs-with-an-interrupted-write).
 - If the app says further writes are disabled, close and reopen the disc and check the files you just added before adding anything again.
 
 **Copying to the Mac**
@@ -63,6 +63,15 @@ On real drives only DVD-R has been tested so far, see [Test status](#test-status
 - More › Repair Current Folder Compatibility… rewrites a folder layout written by an old version (0.1.1 or earlier) without changing any file contents. Export a backup first; it repairs only the current folder and stops before writing if there isn't enough space.
 - Known observation: the first refresh after one physical-disc repair reported a damaged file entry, while independent readback, checks after reopening, and the Win7 reading test all passed. The cause is not yet established. If this occurs, quit and reopen the disc and run Check Disc; do not repeat the repair solely because of this message.
 
+#### Discs with an interrupted write
+
+If the power fails, the drive is unplugged or the app quits unexpectedly during a write, a write-once disc (CD-R, DVD-R, DVD+R) is left with an unfinished file table and may no longer open. The files written before that are usually still there, and you can get them back in two steps:
+
+1. **Find the Earlier Files** searches backwards from the end of the disc for the last complete file table and shows the files as they were then, ready to preview and export. This only reads the disc and never changes it. The more data was written before the interruption, the longer it takes; you can cancel at any time. After a small interrupted write the disc opens right away and doesn't need this step.
+2. **Repair Disc** records the file table again at the end of the disc, so it opens normally and you can keep adding to it. It takes very little space and doesn't change any existing file. Export important files to your Mac first.
+
+Files from the unfinished write can't be recovered; add them again after the repair. If the drive reports that the disc can't be written any more, you can export the files but not repair the disc. This hasn't been tried on a disc that really lost power yet, see [Test status](#test-status).
+
 **Keyboard shortcuts**
 
 | Action | Keys | Action | Keys |
@@ -75,10 +84,11 @@ On real drives only DVD-R has been tested so far, see [Test status](#test-status
 
 ## Test status
 
-- ✅ All 51 unit tests pass; the full test script passes 121 checks (counting the entire unit suite as one check). End-to-end tests use images simulating packet writing with 16- and 32-block packets, and write-once discs including the 7 link blocks a CD-R drive leaves after every write; results are cross-checked with macOS's own UDF driver
+- ✅ All 61 unit tests pass; the full test script passes 143 checks (counting the entire unit suite as one check). End-to-end tests use images simulating packet writing with 16- and 32-block packets, and write-once discs including the 7 link blocks a CD-R drive leaves after every write; results are cross-checked with macOS's own UDF driver
+- ✅ Interrupted writes (disc images): a small write was stopped at every single sector, and the disc always opened in the state before or after it. The earlier files were also recovered after stopping large files half way, with unreadable areas at the end of the disc, and when the repair itself was interrupted; repaired discs can be written again and mount in macOS
 - ✅ Tested on real hardware (2026-10-19, LG GP78N external burner + a DVD-R formatted in Windows): reading, appending files and folders and deleting all work; a disc written on the Mac shows up correctly in Windows and Windows can keep adding to it, and the Mac reads and writes it again afterwards
 - A larger directory written by an older version was found on 2026-11-16 to violate UDF directory addressing and tag-boundary requirements; Win7 prompted to format that disc. The current fix passes image regressions, an offline repair of the actual directory metadata, and readback checks after repairing that DVD-R. The repaired disc passed the Win7 reading test the same day with the same LG GP78N drive
-- ⚠️ Not yet tested on real hardware: CD-RW / DVD±RW / BD-RE (packet writing), CD-R, DVD+R. Cancelling a write and handing non-UDF discs back to macOS, both new in 0.1.7, have only been tested with disc images and simulated timing
+- ⚠️ Not yet tested on real hardware: CD-RW / DVD±RW / BD-RE (packet writing), CD-R, DVD+R. Cancelling a write, handing non-UDF discs back to macOS and repairing interrupted discs have only been tested with disc images and simulated drives
 
 ### Problems found and fixed on real hardware
 
@@ -99,6 +109,14 @@ Nothing on a write-once disc can be changed, so every operation appends: first t
 .build/debug/udfdisc put drive:1 ~/Desktop/file.pdf /file.pdf
 .build/debug/udfdisc check drive:1
 .build/debug/udfdisc eject drive:1
+```
+
+If a disc no longer opens because its last write was interrupted, add `--recover` to search for the earlier files (read only), or repair it with `repair`:
+
+```bash
+.build/debug/udfdisc ls --recover drive:1 /
+.build/debug/udfdisc get --recover drive:1 /file.pdf ~/Desktop/file.pdf
+.build/debug/udfdisc repair drive:1
 ```
 
 The target can also be the path of a disc image. Opening a drive unmounts the disc and takes the drive exclusively.
@@ -155,6 +173,7 @@ The unit tests are a plain executable because XCTest and Swift Testing need a fu
 | `UDFKit/UDFVolume+Read.swift` | Reading: folders, files, paths, export |
 | `UDFKit/UDFWrite.swift` | Writing rewritable discs: transactions, allocation, rewriting folders, deleting |
 | `UDFKit/UDFWrite+VAT.swift` | Writing write-once discs: appending data and a new VAT |
+| `UDFKit/Recovery.swift` | Discs with an interrupted write: finding the last complete file table and recording it again |
 | `UDFKit/Check.swift` | Consistency check and troubleshooting output |
 | `UDFKit/Localization.swift` | Chinese / English text |
 | `UDFKit/DiscImportPlanner.swift` | Planning a batch before writing: name conflicts and the list of items |

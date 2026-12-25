@@ -183,6 +183,38 @@ write_once_suite() {  # image, link blocks (7 after every write on CD-R; 16 afte
 format_write_once cdr 80;  write_once_suite cdr.img 7
 format_write_once dvdr 80; write_once_suite dvdr.img 16 16
 
+# MARK: interrupted writes
+
+power_cut_suite() {  # image, link blocks, alignment
+    local img=$1 link=$2 align=${3:-1} start
+    local O=(--sequential --link "$link" --align "$align")
+    echo "== ${img}（写大文件写到一半断电，每组 $align 扇区）"
+    t "先写入一批文件" "$B" put "${O[@]}" "$img" "src/资料" "/资料"
+    t "再写入 150KB 文件" "$B" put "${O[@]}" "$img" src/medium.bin /medium.bin
+    start=$(stat -f %z "$img")
+    "$B" put "${O[@]}" "$img" src/large.bin /large.bin >/dev/null
+    # What is on the disc when the power fails 20 MB into the write.
+    python3 -c "import os,sys; os.truncate(sys.argv[1], int(sys.argv[2]))" "$img" $((start + 20 * 1024 * 1024))
+    local said; said=$("$B" info "$img" 2>&1 || true)
+    if [[ "$said" == *--recover* ]]; then ok "照常打开时说明写入中断"; else bad "没有说明写入中断"; fi
+    local before; before=$(stat -f %z "$img")
+    rm -rf out && mkdir out
+    "$B" get --recover "$img" /medium.bin out/medium.bin; "$B" get --recover "$img" /资料 out/资料
+    if same out/medium.bin src/medium.bin && diff -r src/资料 out/资料 >/dev/null; then ok "不修复也能导出之前的文件"; else bad "导出之前的文件"; fi
+    if [ "$(stat -f %z "$img")" = "$before" ]; then ok "查找和导出不写盘"; else bad "查找时写了盘"; fi
+    t "修复光盘" "$B" repair "${O[@]}" "$img"
+    if "$B" ls "$img" / | grep -q large; then bad "没写完的文件不应出现"; else ok "没写完的文件不出现"; fi
+    t "修复后继续写入" "$B" put "${O[@]}" "$img" src/tiny.txt /tiny.txt
+    check_fs "$img"
+    if mount_image "$img" readonly; then
+        if same "$MP/medium.bin" src/medium.bin && diff -r src/资料 "$MP/资料" >/dev/null && same "$MP/tiny.txt" src/tiny.txt; then ok "macOS 挂载修复后的盘，文件一致"; else bad "macOS 挂载修复后的盘，文件不一致"; fi
+        unmount_image "$img"
+    else bad "macOS 无法挂载修复后的盘"; fi
+}
+
+format_write_once cutcd 80;  power_cut_suite cutcd.img 7
+format_write_once cutdvd 80; power_cut_suite cutdvd.img 16 16
+
 # MARK: read-only layouts
 
 echo "== UDF 2.50"

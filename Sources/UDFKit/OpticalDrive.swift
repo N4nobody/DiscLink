@@ -35,6 +35,7 @@ public final class OpticalDrive: SectorDevice {
     /// it, and reading those makes the drive retry for a long time.
     private var recordedEnd: UInt32 = 0
     private var discStatus: UInt8 = 0xFF
+    private var appendingAllowed = false
     /// Track facts for troubleshooting write-once discs.
     public private(set) var trackSummary: String?
     private var handle: OpaquePointer?
@@ -228,8 +229,12 @@ public final class OpticalDrive: SectorDevice {
             if start &+ size > sectorCount && size > 0 && size < 0x1000_0000 { sectorCount = start + size }
         }
 
-        if Self.writeOnceProfiles.contains(profile) { locateRecordedEnd() }
+        if Self.writeOnceProfiles.contains(profile) {
+            appendAlignment = [0x11, 0x14, 0x15, 0x16, 0x1B, 0x2B].contains(profile) ? 16 : 1
+            locateRecordedEnd()
+        }
 
+        appendingAllowed = allowWrite
         if !allowWrite { readOnlyReason = L("以只读方式打开", "Opened read-only"); return }
         switch profile {
         case 0x0A:  // CD-RW
@@ -267,6 +272,7 @@ public final class OpticalDrive: SectorDevice {
             + (t[7] & 0x01 != 0 ? L("，下一个可写 \(nwa)", ", next writable \(nwa)") : "")
             + (t[7] & 0x02 != 0 ? L("，最后刻录 \(lra)", ", last recorded \(lra)") : "")
             + L("，剩余 \(t.be32(16)) 扇区", ", \(t.be32(16)) sectors free")
+            + (Self.isDamaged(t) ? L("，有未完成的写入", ", incomplete write") : "")
         if t[7] & 0x02 != 0 && lra >= start {
             recordedEnd = max(recordedEnd, lra + 1)
         } else if t[7] & 0x01 != 0 && nwa > start {
@@ -283,10 +289,14 @@ public final class OpticalDrive: SectorDevice {
         default: readOnlyReason = L("读不到光盘状态，不能追加", "Can't read the disc status, so nothing can be added"); return
         }
         let t = try trackInfo()
-        guard t[7] & 0x01 != 0 else { readOnlyReason = L("光驱没有报告可写入位置，光盘可能已关闭", "The drive reports no writable position; the disc may be closed"); return }
+        guard t[7] & 0x01 != 0 else {
+            readOnlyReason = Self.isDamaged(t)
+                ? L("上次写入中断，光驱暂时不能继续写入这张盘", "The last write was interrupted, so the drive can't add to this disc for now")
+                : L("光驱没有报告可写入位置，光盘可能已关闭", "The drive reports no writable position; the disc may be closed")
+            return
+        }
         isSequential = true
         sectorCount = max(sectorCount, t.be32(12))
-        appendAlignment = [0x11, 0x14, 0x15, 0x16, 0x1B, 0x2B].contains(profile) ? 16 : 1
         switch profile {
         case 0x09: try setWriteParameters(writeType: 1, fixedPacket: false, trackMode: t[5] & 0x0F, dataMode: t[6] & 0x0F, packet: 0)
         case 0x11, 0x14, 0x15, 0x16: try setWriteParameters(writeType: 0, fixedPacket: false, trackMode: t[5] & 0x0F, dataMode: 1, packet: 0)
@@ -296,6 +306,28 @@ public final class OpticalDrive: SectorDevice {
 
     private func trackInfo() throws -> [UInt8] {
         try execRetrying([0x52, 0x01, 0, 0, UInt8(lastTrack >> 8), UInt8(lastTrack & 0xFF), 0, 0, 36, 0], in: 36)
+    }
+
+    /// Track Information Block, byte 5: the last write to the track was cut off (a reset or
+    /// power failure), which can leave an incomplete ECC block at its end.
+    private static func isDamaged(_ track: [UInt8]) -> Bool { track[5] & 0x20 != 0 }
+
+    /// MMC-5, 6.27.3.7 and 6.28. While a damaged track still has a next writable address, the
+    /// drive repairs it by itself at the next write. Without one, REPAIR TRACK asks for it.
+    /// CLOSE TRACK would repair it too, but nothing could be added afterwards, so we never send it.
+    public func repairRecording() throws {
+        guard appendingAllowed, !isSequential, Self.writeOnceProfiles.contains(mediaProfile), discStatus == 1 else { return }
+        let before = try trackInfo()
+        guard before[7] & 0x01 == 0, Self.isDamaged(before) else { return }
+        do {
+            _ = try execRetrying([0x58, 0, 0, 0, UInt8(lastTrack >> 8), UInt8(lastTrack & 0xFF), 0, 0, 0, 0], timeout: 300_000)
+        } catch {
+            throw UDFError(L("光驱无法让这张盘重新可写。盘上的文件仍可导出，请换一张新盘。", "The drive couldn't make this disc writable again. The files on it can still be exported; use a new disc.")
+                           + "\n\n" + error.localizedDescription)
+        }
+        locateRecordedEnd()
+        readOnlyReason = nil
+        try prepareAppend(profile: mediaProfile)
     }
 
     public func nextWritableAddress() throws -> UInt32 {

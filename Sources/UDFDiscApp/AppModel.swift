@@ -47,6 +47,8 @@ struct VolumeInfo {
     var warnings: [String]
     var isWriteOnce: Bool
     var isRealDrive: Bool
+    /// The last write never finished; the files are shown as they were before it.
+    var interruption: UDFVolume.Interruption?
 }
 
 /// A long-running operation shown as a progress sheet.
@@ -59,6 +61,8 @@ struct Busy {
     /// Show the "don't eject while writing" hint (only for operations that write).
     var writes = false
     var verifying = false
+    /// Looking for something that can turn up any moment: `total` is only the upper limit.
+    var searching = false
     /// nil when the operation can't be stopped.
     var cancel: CancelToken?
     var started = Date()
@@ -68,7 +72,7 @@ struct Busy {
     /// A rough estimate, once there is enough progress to base one on.
     var timeLeft: String? {
         let elapsed = Date().timeIntervalSince(started)
-        guard let f = fraction, f > 0.02, f < 1, elapsed > 3 else { return nil }
+        guard !searching, let f = fraction, f > 0.02, f < 1, elapsed > 3 else { return nil }
         let minutes = Int((elapsed / f * (1 - f) / 60).rounded(.up))
         if minutes <= 1 { return L("剩余不到 1 分钟", "less than a minute left") }
         if minutes < 60 { return L("约剩 \(minutes) 分钟", "about \(minutes) minutes left") }
@@ -121,6 +125,9 @@ final class AppModel: ObservableObject {
     @Published var openError: String?
     /// The disc or image that couldn't be opened isn't UDF, so it's one for the Finder.
     @Published private(set) var foreignDisc = false
+    /// The disc's last write was cut off and its files have to be searched for.
+    @Published private(set) var interruptedDisc = false
+    @Published var confirmingRepair = false
     @Published var checkReport: CheckReport?
     /// A write waiting for the one-time "real disc" confirmation.
     @Published var pendingWrite: (() -> Void)?
@@ -173,7 +180,7 @@ final class AppModel: ObservableObject {
     /// A disc is open and no sheet, alert or operation is in the way: menu commands may act on it.
     var acceptsCommands: Bool {
         info != nil && busy == nil && !preparingImport && pendingWrite == nil && checkReport == nil && errorMessage == nil
-            && !askingFolderName && !confirmingDelete && !confirmingDirectoryRepair
+            && !askingFolderName && !confirmingDelete && !confirmingDirectoryRepair && !confirmingRepair
     }
     var pathComponents: [String] { path.split(separator: "/").map(String.init) }
 
@@ -191,8 +198,7 @@ final class AppModel: ObservableObject {
         // The disc we couldn't open was taken out, so its error no longer applies.
         if volume == nil, openingDrive == nil, busy == nil, let d = currentDrive, empty.contains(d.stableID) {
             source = nil
-            openError = nil
-            foreignDisc = false
+            clearOpenError()
         }
         autoOpenIfNeeded()
     }
@@ -302,7 +308,8 @@ final class AppModel: ObservableObject {
 
     // MARK: Opening and closing
 
-    func open(_ s: Source) async {
+    /// With `recovering`, a disc whose last write was cut off is searched for its earlier files.
+    func open(_ s: Source, recovering: Bool = false) async {
         if source == s, volume != nil { return }
         switch s {
         case .drive(let d): autoOpen.markHandled(d.stableID)
@@ -312,13 +319,25 @@ final class AppModel: ObservableObject {
         }
         await close()
         source = s
-        openError = nil
-        foreignDisc = false
+        clearOpenError()
         openingDrive = currentDrive?.stableID
-        busy = Busy(title: L("正在读取光盘…", "Reading the disc…"))
+        let token = recovering ? CancelToken() : nil
+        busy = Busy(title: recovering ? L("正在查找之前的文件…", "Looking for the earlier files…") : L("正在读取光盘…", "Reading the disc…"),
+                    searching: recovering, cancel: token)
         defer { busy = nil; openingDrive = nil }
+        var last = Date.distantPast
         do {
-            let vol = try await run { _ in try Self.makeVolume(s) }
+            let vol = try await run { [weak self] _ in
+                guard let token else { return try Self.makeVolume(s) { try UDFVolume.open($0) } }
+                return try Self.makeVolume(s) { device in
+                    try UDFVolume.recover(device, isCancelled: { token.isCancelled }, progress: { done, total in
+                        let now = Date()
+                        guard now.timeIntervalSince(last) > 0.1 else { return }
+                        last = now
+                        DispatchQueue.main.async { self?.busy?.done = done; self?.busy?.total = total }
+                    })
+                }
+            }
             volume = vol
             dragExportSource = CancelToken()
             path = ""
@@ -332,8 +351,42 @@ final class AppModel: ObservableObject {
             // The failed attempt has let go of the drive already; macOS mounts the disc again.
             if let d = currentDrive { autoOpen.markReleased(d.stableID) }
             foreignDisc = error is NotUDFError
-            openError = foreignDisc ? error.localizedDescription
+            interruptedDisc = error is MissingVATError || error is UDFCancelled   // stopping the search leads back to the offer
+            openError = foreignDisc || interruptedDisc ? error.localizedDescription
                 : L("打开光盘失败。", "Opening the disc failed.") + "\n\n" + error.localizedDescription
+        }
+    }
+
+    private func clearOpenError() {
+        openError = nil
+        foreignDisc = false
+        interruptedDisc = false
+    }
+
+    /// Searches the disc that couldn't be opened for the files from before the interrupted write.
+    func recoverFiles() async {
+        guard interruptedDisc, busy == nil, let target = source else { return }
+        guard case .drive(let old) = target else { return await open(target, recovering: true) }
+        // The failed attempt let go of the drive, and macOS takes a moment to list it anew.
+        for _ in 0 ..< 10 {
+            refreshDrives()
+            guard interruptedDisc, busy == nil, source == target else { return }
+            if let now = drives.first(where: { $0.stableID == old.stableID }) { return await open(.drive(now), recovering: true) }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        errorTitle = L("没有找到光驱", "Drive Not Found")
+        errorMessage = L("请确认光驱已经连接，再试一次。", "Make sure the drive is connected, then try again.")
+    }
+
+    /// Makes a disc whose last write was cut off usable again.
+    func repairInterruptedWrite() async {
+        guard busy == nil, !preparingImport, info?.interruption != nil else { return }
+        let done = await perform(L("正在修复光盘…", "Repairing the disc…"), failureTitle: L("没能修复光盘", "The Disc Couldn't Be Repaired")) { v, _ in
+            try v.repairInterruptedWrite()
+        }
+        if done, errorMessage == nil {
+            errorTitle = L("光盘已修复", "The Disc Has Been Repaired")
+            errorMessage = L("现在可以照常使用了。上次没写完的文件不在盘上，请重新添加。", "You can use it as usual again. The files that weren't finished aren't on the disc; add them again.")
         }
     }
 
@@ -353,17 +406,17 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private nonisolated static func makeVolume(_ s: Source) throws -> UDFVolume {
+    private nonisolated static func makeVolume(_ s: Source, mount: (SectorDevice) throws -> UDFVolume) throws -> UDFVolume {
         switch s {
         case .drive(let d):
-            return try UDFVolume.open(OpticalDrive(d, allowWrite: true))
+            return try mount(OpticalDrive(d, allowWrite: true))
         case .image(let url):
             let writable = FileManager.default.isWritableFile(atPath: url.path)
-            let v = try UDFVolume.open(ImageDevice(url: url, writable: writable))
+            let v = try mount(ImageDevice(url: url, writable: writable))
             // An image of a CD-R/DVD-R can only be appended to, like the real disc.
             if v.isWriteOnce && writable {
                 v.device.close()
-                return try UDFVolume.open(ImageDevice(url: url, writable: true, sequential: true))
+                return try mount(ImageDevice(url: url, writable: true, sequential: true))
             }
             return v
         }
@@ -374,6 +427,7 @@ final class AppModel: ObservableObject {
         pendingWrite = nil
         answerImportConflict(.cancel)
         confirmingDirectoryRepair = false
+        confirmingRepair = false
         dragExportSource?.cancel()
         dragExportSource = nil
         previewURL = nil
@@ -414,8 +468,7 @@ final class AppModel: ObservableObject {
             info = nil
             entries = []
             selection = []
-            openError = nil
-            foreignDisc = false
+            clearOpenError()
             source = nil
             confirmedRealDiscWrite = false
         }
@@ -437,8 +490,7 @@ final class AppModel: ObservableObject {
     private func driveLost(_ drive: DriveInfo) async {
         await close()
         source = nil
-        openError = nil
-        foreignDisc = false
+        clearOpenError()
         errorTitle = L("光驱已断开", "Drive Disconnected")
         errorMessage = L("“\(drive.displayName)”断开了连接。重新接好后，光盘会自动载入。", "“\(drive.displayName)” was disconnected. Once it's connected again, the disc opens automatically.")
     }
@@ -448,8 +500,7 @@ final class AppModel: ObservableObject {
         if let d = currentDrive { autoOpen.markHandled(d.stableID) }   // stay closed until the disc changes
         await close()
         source = nil
-        openError = nil
-        foreignDisc = false
+        clearOpenError()
     }
 
     func closeSynchronously() {
@@ -504,7 +555,7 @@ final class AppModel: ObservableObject {
         return VolumeInfo(name: v.volumeName.isEmpty ? L("未命名", "Untitled") : v.volumeName, layout: v.layoutDescription,
                           revision: v.revisionString, mediaType: drive?.profileName,
                           total: v.totalBytes, free: v.freeBytes, readOnlyReason: v.readOnlyReason,
-                          warnings: v.warnings, isWriteOnce: v.isWriteOnce, isRealDrive: drive != nil)
+                          warnings: v.warnings, isWriteOnce: v.isWriteOnce, isRealDrive: drive != nil, interruption: v.interruption)
     }
 
     func go(to newPath: String) async {

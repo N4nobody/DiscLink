@@ -118,10 +118,17 @@ struct Detail: View {
             if let info = model.info {
                 // The list runs edge to edge; path and status float over it as glass.
                 FileTable()
-                    .edgeBar(.top) { PathBar() }
+                    .edgeBar(.top) {
+                        VStack(spacing: 0) {
+                            PathBar()
+                            if let i = info.interruption { InterruptionBanner(interruption: i) }
+                        }
+                    }
                     .edgeBar(.bottom) { InfoBar(info: info) }
             } else if model.foreignDisc {
                 ForeignDiscView(reason: model.openError ?? "", isDrive: model.currentDrive != nil)
+            } else if model.interruptedDisc {
+                InterruptedDiscView(reason: model.openError ?? "")
             } else if let err = model.openError {
                 ContentUnavailableView(L("无法读取这张光盘", "Can't Read This Disc"), systemImage: "exclamationmark.triangle", description: Text(err))
             } else {
@@ -147,6 +154,13 @@ struct Detail: View {
             Button(L("删除", "Delete"), role: .destructive) { model.delete(model.selectedEntries) }
         } message: {
             Text(model.info?.isWriteOnce == true ? L("一次性写入盘上的内容不会真正擦掉，只是不再显示，空间也不会释放。", "On a write-once disc nothing is really erased: deleted items are only hidden, and their space isn't freed.") : L("删除后不能恢复。", "This can't be undone."))
+        }
+        .confirmationDialog(L("修复这张光盘？", "Repair This Disc?"), isPresented: $model.confirmingRepair, titleVisibility: .visible) {
+            Button(L("修复光盘", "Repair Disc")) { Task { await model.repairInterruptedWrite() } }
+            Button(L("取消", "Cancel"), role: .cancel) {}
+        } message: {
+            Text(L("修复会在光盘末尾重新写一份文件目录，只占很少的空间，不改动已有的文件。上次没写完的文件找不回来，修复后请重新添加。\n\n建议先把重要的文件导出到 Mac。",
+                   "Repairing records the file table again at the end of the disc. It takes very little space and doesn't change any existing file. Files that weren't finished can't be recovered; add them again afterwards.\n\nExport important files to this Mac first."))
         }
         .confirmationDialog(repairDirectoryTitle, isPresented: $model.confirmingDirectoryRepair, titleVisibility: .visible) {
             Button(L("开始修复", "Start Repair")) { Task { await model.repairCurrentDirectory() } }
@@ -222,6 +236,9 @@ struct Detail: View {
                 SortMenu()
                 Divider()
                 Button(L("检查光盘", "Check Disc")) { Task { await model.runCheck() } }
+                if model.info?.interruption != nil {
+                    Button(L("修复光盘…", "Repair Disc…")) { model.confirmingRepair = true }
+                }
                 Button(L("修复当前目录兼容性…", "Repair Current Folder Compatibility…")) { model.confirmingDirectoryRepair = true }
                     .disabled(!model.canRepairDirectory)
                 Button(L("刷新", "Refresh")) { Task { await model.refresh() } }
@@ -272,6 +289,39 @@ struct PathBar: View {
         }
         .buttonStyle(.borderless)
         .foregroundStyle(path == model.pathComponents.joined(separator: "/") ? .primary : .secondary)
+    }
+}
+
+/// The disc's last write was cut off: say which state is shown and offer the repair.
+struct InterruptionBanner: View {
+    @EnvironmentObject var model: AppModel
+    let interruption: UDFVolume.Interruption
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L("上次写入没有完成", "The last write didn't finish")).fontWeight(.semibold)
+                // Not fixedSize: the bar is also measured very narrow, and would push the list out of the window.
+                Text(detail).foregroundStyle(.secondary).lineLimit(3).help(detail)
+            }
+            Spacer(minLength: 8)
+            Button(L("修复光盘…", "Repair Disc…")) { model.confirmingRepair = true }
+                .disabled(model.busy != nil)
+        }
+        .font(.callout)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color.orange.opacity(0.12), in: .rect(cornerRadius: 12))
+        .padding(.horizontal, 10)
+        .padding(.bottom, 6)
+    }
+
+    private var detail: String {
+        let when = interruption.lastGoodWrite.map { $0.formatted(date: .abbreviated, time: .shortened) }
+        return (when.map { L("这里是截至 \($0) 的文件，没写完的不在其中。", "These are the files as of \($0), without the unfinished ones.") }
+                ?? L("没写完的文件不在这里。", "The unfinished files aren't shown."))
+            + L("修复前，Windows 可能打不开这张盘。", " Until it's repaired, Windows may be unable to open this disc.")
     }
 }
 
@@ -411,6 +461,25 @@ struct ForeignDiscView: View {
     }
 }
 
+/// There is no file table where it should be. The earlier files can usually still be found.
+struct InterruptedDiscView: View {
+    @EnvironmentObject var model: AppModel
+    let reason: String
+
+    var body: some View {
+        ContentUnavailableView {
+            Label(L("上次写入没有完成", "The Last Write Didn't Finish"), systemImage: "exclamationmark.triangle")
+        } description: {
+            Text(L("写入时如果断电、拔线或程序意外退出，光盘的文件目录就没有写完，所以现在打不开。之前写好的文件一般还在盘上，可以往回找出来。\n\n查找只读取光盘，不会改动它；数据多的盘可能要几分钟。",
+                   "If the power fails, the drive is unplugged or the app quits unexpectedly during a write, the disc's file table is left unfinished, so it can't be opened now. The files written before that are usually still there and can be found.\n\nSearching only reads the disc and never changes it. It can take a few minutes on a disc with a lot of data."))
+        } actions: {
+            Button(L("查找之前的文件", "Find the Earlier Files")) { Task { await model.recoverFiles() } }
+                .controlSize(.large)
+        }
+        .help(reason)
+    }
+}
+
 // MARK: - Sheets
 
 struct ProgressSheet: View {
@@ -424,7 +493,8 @@ struct ProgressSheet: View {
                 ProgressView(value: fraction)
                 HStack {
                     // With two passes the byte count is the average of written and verified.
-                    Text("\(fmt(min(busy.done / busy.passes, busy.total))) / \(fmt(busy.total))"
+                    Text(busy.searching ? L("已查找 \(fmt(busy.done))，最多 \(fmt(busy.total))", "Searched \(fmt(busy.done)) of at most \(fmt(busy.total))")
+                         : "\(fmt(min(busy.done / busy.passes, busy.total))) / \(fmt(busy.total))"
                          + (busy.verifying ? L("，正在校验", ", verifying") : ""))
                     Spacer()
                     if let left = busy.timeLeft { Text(left) }

@@ -1205,6 +1205,7 @@ test("原子导出：读盘失败保护本地旧文件、目录累计进度单�
 await runDiscImportTests()
 await runCancelTests()
 runAutoOpenTests()
+runRecoveryTests()
 
 // MARK: - Report
 

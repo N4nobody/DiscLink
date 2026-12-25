@@ -25,6 +25,11 @@ public final class UDFVolume {
     var vat: [UInt32] = []
     var vatHeader: [UInt8] = []
     var vatICBSector: UInt32 = 0
+    /// Set when data follows the newest intact VAT: the write after it was never finished.
+    public internal(set) var interruption: Interruption?
+    /// The files were only found by searching back (`recover`): record a VAT at the end, which is
+    /// a small write we can verify, before letting anything bigger be written.
+    var needsRepair = false
     /// Virtual blocks written in the current transaction, appended at commit.
     var staged: [UInt32: [UInt8]] = [:]
     /// Directories modified or created in the current transaction, written once before commit.
@@ -46,7 +51,10 @@ public final class UDFVolume {
     /// True for CD-R/DVD-R style volumes that map blocks through a VAT.
     public var isWriteOnce: Bool { vatRef != nil }
 
-    public var readOnlyReason: String? { readSessionFailure ?? device.readOnlyReason ?? writeBlocker }
+    public var readOnlyReason: String? {
+        readSessionFailure ?? (needsRepair ? L("上次写入中断，需要先修复光盘", "The last write was interrupted; repair the disc first") : nil)
+            ?? device.readOnlyReason ?? writeBlocker
+    }
 
     public static func open(_ device: SectorDevice) throws -> UDFVolume {
         let v = UDFVolume(cache: PacketCache(device))
@@ -144,7 +152,9 @@ public final class UDFVolume {
 
     // MARK: Mount
 
-    func mount() throws {
+    /// With `search`, an interrupted write-once disc is mounted from its last intact VAT, however
+    /// far back that is. Otherwise a disc without a VAT near its end throws `MissingVATError`.
+    func mount(search: ((_ scanned: UInt64, _ total: UInt64) -> Void)? = nil) throws {
         let ss = blockSize
         // Volume recognition sequence: look for NSR02/NSR03.
         var sawNSR = false
@@ -240,7 +250,8 @@ public final class UDFVolume {
                 metadataExtents = fe.extents
             }
         }
-        if let v = vatRef { try loadVAT(virtualIndex: v) }
+        fsdAddr = LBAddr.parse(lvd, 252)
+        if let v = vatRef { try loadVAT(virtualIndex: v, search: search) }
         layoutDescription = maps.map { m -> String in
             switch m.kind {
             case .physical: return L("物理分区", "Physical partition")
@@ -254,7 +265,6 @@ public final class UDFVolume {
         try loadLVID(start: lvd.u32(436), length: lvd.u32(432))
 
         // File set descriptor -> root directory.
-        fsdAddr = LBAddr.parse(lvd, 252)
         let fsd = try readBlocks(fsdAddr, 1)
         guard let ft = Tag.parse(fsd), ft.identifier == TagID.fileSet.rawValue else { throw UDFError(L("文件集描述符损坏", "The file set descriptor is damaged")) }
         tagVersion = ft.version
@@ -266,14 +276,10 @@ public final class UDFVolume {
 
         // Writability checks.
         if vatRef != nil, writeBlocker == nil {
-            if !device.isSequential {
-                writeBlocker = device is ImageDevice ? L("一次性写入盘的镜像要用追加模式打开（--sequential）", "Images of write-once discs must be opened in append mode (--sequential)") : L("光盘已封盘或光驱不能追加写入", "The disc is finalized, or the drive can't append to it")
-            } else if vatHeader.isEmpty {
-                writeBlocker = L("UDF 1.50 的一次性写入盘目前只能读取", "UDF 1.50 write-once discs can only be read for now")
-            } else if udfRevision >= 0x0250 {
-                writeBlocker = L("UDF \(revisionString) 目前只能读取", "UDF \(revisionString) can only be read for now")
-            } else {
-                nextUnique = try scanMaxUniqueID() + 1
+            do { try prepareWriteOnceAccess() } catch {
+                // After an interrupted write, one unreadable file must not keep the others out of reach.
+                guard interruption != nil else { throw error }
+                writeBlocker = error.localizedDescription
             }
         } else if writeBlocker == nil {
             if udfRevision >= 0x0250 { writeBlocker = L("UDF \(revisionString) 目前只能读取", "UDF \(revisionString) can only be read for now") }
@@ -297,7 +303,21 @@ public final class UDFVolume {
         }
     }
 
-    private func loadVAT(virtualIndex: Int) throws {
+    /// Decides whether a write-once volume can be appended to.
+    func prepareWriteOnceAccess() throws {
+        writeBlocker = nil
+        if !device.isSequential {
+            writeBlocker = device is ImageDevice ? L("一次性写入盘的镜像要用追加模式打开（--sequential）", "Images of write-once discs must be opened in append mode (--sequential)") : L("光盘已封盘或光驱不能追加写入", "The disc is finalized, or the drive can't append to it")
+        } else if vatHeader.isEmpty {
+            writeBlocker = L("UDF 1.50 的一次性写入盘目前只能读取", "UDF 1.50 write-once discs can only be read for now")
+        } else if udfRevision >= 0x0250 {
+            writeBlocker = L("UDF \(revisionString) 目前只能读取", "UDF \(revisionString) can only be read for now")
+        } else {
+            nextUnique = try scanMaxUniqueID() + 1
+        }
+    }
+
+    private func loadVAT(virtualIndex: Int, search: ((UInt64, UInt64) -> Void)?) throws {
         let vm = maps[virtualIndex]
         guard let p = maps.firstIndex(where: { if case .physical = $0.kind { return $0.partition.number == vm.partition.number }; return false }) else {
             throw UDFError(L("虚拟分区缺少对应的物理分区", "The virtual partition has no matching physical partition"))
@@ -312,39 +332,30 @@ public final class UDFVolume {
         // write can leave a few sectors after it, so scan backwards.
         // Read one sector at a time straight from the device: a batched read fails as a whole if
         // any sector in it is unrecorded, and the drive spends a long time retrying each failure.
-        var s = min(device.lastRecordedSector, device.sectorCount &- 1)
+        let last = min(device.lastRecordedSector, device.sectorCount &- 1)
+        var s = last
         let lowest = max(start, s > 4096 ? s - 4096 : 0)
         var unreadable = 0
-        while s >= lowest {
-            guard let raw = try? device.readSectors(s, count: 1) else {
+        var dataFollows = false   // anything but empty sectors recorded after the VAT
+        scan: while s >= lowest {
+            if let raw = try? device.readSectors(s, count: 1) {
+                if let found = vatCandidate(raw, at: s) {
+                    // A bad table at the very end is as good as none: an older one has to be searched for.
+                    guard found.isIntact, search == nil || leadsToFiles(found) else { break scan }
+                    adopt(found)
+                    if dataFollows { interruption = Interruption(after: found, lastRecorded: last, sectorSize: blockSize) }
+                    return
+                }
+                dataFollows = dataFollows || raw.contains { $0 != 0 }
+            } else {
                 unreadable += 1
                 if unreadable > 24 { break }
-                if s == 0 { break }
-                s -= 1
-                continue
-            }
-            let tag = Tag.parse(raw, checkCRC: false)?.identifier
-            if tag == TagID.fileEntry.rawValue || tag == TagID.extendedFileEntry.rawValue,
-               let fe = try? loadFileEntry(LBAddr(block: s - start, partition: physRef)), let data = try? readAll(fe) {
-                if fe.fileType == 248, data.count >= 152 {
-                    let hl = Int(data.u16(0))
-                    guard hl >= 152, hl <= data.count else { throw UDFError(L("VAT 头部损坏", "The VAT header is damaged")) }
-                    vatHeader = Array(data[0 ..< hl])
-                    vat = stride(from: hl, to: data.count - 3, by: 4).map { data.u32($0) }
-                    vatICBSector = s
-                    return
-                }
-                if fe.fileType == 0, data.count >= 36,
-                   EntityID.parse(data, data.count - 36).identifier.hasPrefix("*UDF Virtual Alloc Tbl") {
-                    vat = stride(from: 0, to: data.count - 36 - 3, by: 4).map { data.u32($0) }
-                    vatICBSector = s
-                    return
-                }
             }
             if s == 0 { break }
             s -= 1
         }
-        throw UDFError(L("找不到虚拟分配表（VAT），光盘可能是空白的或已损坏", "No virtual allocation table (VAT) found; the disc may be blank or damaged"))
+        guard let search else { throw MissingVATError() }
+        try searchForVAT(from: last, progress: search)
     }
 
     /// Unique IDs on write-once discs aren't tracked in the integrity descriptor, so find the largest in use.

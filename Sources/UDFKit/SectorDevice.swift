@@ -30,6 +30,9 @@ public protocol SectorDevice: AnyObject {
     func writeSectors(_ lba: UInt32, _ data: [UInt8]) throws
     /// Flushes the drive's own write cache.
     func synchronize() throws
+    /// Makes write-once media appendable again after an interrupted write, if the drive needs to
+    /// be told. Existing data is never touched.
+    func repairRecording() throws
     func close()
 }
 
@@ -39,6 +42,7 @@ public extension SectorDevice {
     var lastRecordedSector: UInt32 { sectorCount &- 1 }
     var appendableSectors: UInt32 { 0 }
     var appendAlignment: Int { 1 }
+    func repairRecording() throws {}
 }
 
 /// A device that can replace an unreliable read session without changing the medium.

@@ -114,6 +114,10 @@ extension UDFVolume {
         if let n = fileCount, n != report.files {
             report.notes.append(L("完整性描述符记录 \(n) 个文件，实际 \(report.files) 个", "The integrity descriptor counts \(n) files; there are \(report.files)"))
         }
+        if let i = interruption {
+            let bytes = ByteCountFormatter.string(fromByteCount: Int64(clamping: i.unfinishedBytes), countStyle: .file)
+            report.problems.append(L("上次写入没有完成：最后一份文件目录之后还有 \(bytes) 不属于任何文件的数据，在 Windows 里可能打不开这张盘", "The last write didn't finish: \(bytes) of data that belongs to no file follows the newest file table, and Windows may be unable to open this disc"))
+        }
         if let v = vatRef {
             var phys: [UInt32: Int] = [:]
             for (i, e) in vat.enumerated() where e < 0xFFFF_FFF0 {
