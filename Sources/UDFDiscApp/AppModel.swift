@@ -51,7 +51,7 @@ struct VolumeInfo {
     var interruption: UDFVolume.Interruption?
 }
 
-/// A long-running operation shown as a progress sheet.
+/// A long-running operation. The window shows its progress on the disc itself.
 struct Busy {
     var title: String
     /// Bytes handled so far; with two passes (write, then verify) every byte counts twice.
@@ -77,6 +77,15 @@ struct Busy {
         if minutes <= 1 { return L("剩余不到 1 分钟", "less than a minute left") }
         if minutes < 60 { return L("约剩 \(minutes) 分钟", "about \(minutes) minutes left") }
         return L("约剩 \(minutes / 60) 小时 \(minutes % 60) 分钟", "about \(minutes / 60) h \(minutes % 60) min left")
+    }
+
+    /// "43% · 129 MB / 300 MB · about 2 minutes left"; nil when the amount isn't known.
+    var detail: String? {
+        guard let fraction else { return nil }
+        if searching { return L("已查找 \(fmt(done))，最多 \(fmt(total))", "Searched \(fmt(done)) of at most \(fmt(total))") }
+        // With two passes the byte count is the average of written and verified.
+        return [L("\(Int(fraction * 100))%", "\(Int(fraction * 100))%"), "\(fmt(min(done / passes, total))) / \(fmt(total))",
+                verifying ? L("正在校验", "verifying") : nil, timeLeft].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
@@ -118,7 +127,14 @@ final class AppModel: ObservableObject {
     @Published var sortKey: EntrySort = .name { didSet { sortChanged() } }
     @Published var sortAscending = true { didSet { sortChanged() } }
     @Published var selection = Set<UDFEntry.ID>()
-    @Published private(set) var busy: Busy?
+    @Published private(set) var busy: Busy? { didSet { activityChanged() } }
+    /// The running operation has taken long enough to be worth showing. Short ones don't flash by.
+    @Published private(set) var showsActivity = false
+    private var activityDelay: Task<Void, Never>?
+    /// The disc at the top is reduced to a strip while the list is scrolled down.
+    @Published var headerCollapsed = false
+    /// Shows only the items of the current folder whose name contains this.
+    @Published var filter = "" { didSet { if filter != oldValue { filterChanged() } } }
     @Published var errorMessage: String?
     /// Title of the error alert; most errors are failed operations.
     @Published var errorTitle = L("操作失败", "Something Went Wrong")
@@ -137,7 +153,9 @@ final class AppModel: ObservableObject {
     @Published var confirmingDelete = false
     @Published var confirmingDirectoryRepair = false
     @Published var dropTargeted = false
-    @Published private(set) var preparingImport = false
+    @Published private(set) var preparingImport = false { didSet { activityChanged() } }
+    /// A name conflict came up in this import; the sheet stays until all are answered.
+    @Published private(set) var resolvingConflicts = false
     @Published private(set) var importConflict: DiscImportConflict?
     @Published var applyChoiceToRemainder = false
     @Published private(set) var dragExport: DragExport?
@@ -183,6 +201,27 @@ final class AppModel: ObservableObject {
             && !askingFolderName && !confirmingDelete && !confirmingDirectoryRepair && !confirmingRepair
     }
     var pathComponents: [String] { path.split(separator: "/").map(String.init) }
+
+    /// Nothing else can be started, and the window can't be closed.
+    var isWorking: Bool { busy != nil || preparingImport }
+    var activity: Busy? { busy ?? (preparingImport ? Busy(title: L("正在核对文件名…", "Checking filenames…")) : nil) }
+    var canCancelActivity: Bool { busy?.cancel != nil || (busy == nil && preparingImport) }
+
+    private func activityChanged() {
+        guard isWorking else {
+            activityDelay?.cancel()
+            activityDelay = nil
+            if showsActivity { showsActivity = false }
+            return
+        }
+        guard !showsActivity, activityDelay == nil else { return }
+        activityDelay = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, let self else { return }
+            self.activityDelay = nil
+            if self.isWorking { self.showsActivity = true }
+        }
+    }
 
     func refreshDrives() {
         let list = OpticalDrive.list()
@@ -244,7 +283,7 @@ final class AppModel: ObservableObject {
 
     /// Reports the operation and its follow-up refresh together, without replacing
     /// the original failure or showing a second alert for the same operation.
-    /// With `cancellable`, the sheet gets a Cancel button; the body then ends with `UDFCancelled`,
+    /// With `cancellable`, the progress gets a Cancel button; the body then ends with `UDFCancelled`,
     /// which isn't reported unless the body turns it into an `OperationFailure`.
     @discardableResult
     private func perform(_ title: String, total: UInt64 = 0, passes: UInt64 = 1, writes: Bool = true, cancellable: Bool = false,
@@ -300,7 +339,7 @@ final class AppModel: ObservableObject {
         return operationError == nil
     }
 
-    /// The Cancel button of the progress sheet.
+    /// The Cancel button next to the progress.
     func cancelOperation() {
         if let token = busy?.cancel { token.cancel(); objectWillChange.send() }
         else if busy == nil { importTask?.cancel() }
@@ -432,6 +471,8 @@ final class AppModel: ObservableObject {
         dragExportSource = nil
         previewURL = nil
         previews.removeAll()
+        filter = ""
+        headerCollapsed = false
         guard let vol = volume else { return }
         if let d = currentDrive { autoOpen.markReleased(d.stableID) }
         volume = nil
@@ -460,6 +501,8 @@ final class AppModel: ObservableObject {
         let vol = ours ? volume : nil
         if ours {
             confirmingDirectoryRepair = false
+            filter = ""
+            headerCollapsed = false
             dragExportSource?.cancel()
             dragExportSource = nil
             previewURL = nil
@@ -495,7 +538,7 @@ final class AppModel: ObservableObject {
         errorMessage = L("“\(drive.displayName)”断开了连接。重新接好后，光盘会自动载入。", "“\(drive.displayName)” was disconnected. Once it's connected again, the disc opens automatically.")
     }
 
-    /// Closes whatever is open and clears the sidebar selection.
+    /// Closes whatever is open.
     func closeSource() async {
         if let d = currentDrive { autoOpen.markHandled(d.stableID) }   // stay closed until the disc changes
         await close()
@@ -513,6 +556,7 @@ final class AppModel: ObservableObject {
     }
 
     func openImagePanel() {
+        guard !isWorking else { return }
         let panel = NSOpenPanel()
         panel.title = L("打开光盘镜像", "Open Disc Image")
         panel.allowsMultipleSelection = false
@@ -522,6 +566,7 @@ final class AppModel: ObservableObject {
     }
 
     func addImage(_ url: URL) {
+        guard !isWorking else { return }
         if !images.contains(url) { images.append(url) }
         Task { await open(.image(url)) }
     }
@@ -559,10 +604,18 @@ final class AppModel: ObservableObject {
     }
 
     func go(to newPath: String) async {
+        guard !isWorking else { return }
         confirmingDirectoryRepair = false
+        filter = ""
+        headerCollapsed = false
         path = newPath
         selection = []
         await refresh()
+    }
+
+    /// Back to the top folder with the disc in full size.
+    func showDisc() {
+        if pathComponents.isEmpty { headerCollapsed = false } else { Task { await go(to: "") } }
     }
 
     func goUp() async {
@@ -600,9 +653,9 @@ final class AppModel: ObservableObject {
         previewLoading = true
         defer { previewLoading = false }
         let token = CancelToken()
-        // Small files open at once; the progress sheet only appears when it takes a moment.
-        // Another operation may have started by then: its sheet is not ours to replace or close.
-        let sheet = Task {
+        // Small files open at once; progress only appears when it takes a moment. Another
+        // operation may have started by then: its progress is not ours to replace or end.
+        let slow = Task {
             try await Task.sleep(for: .milliseconds(400))
             if busy == nil { busy = Busy(title: L("正在读取“\(e.name)”…", "Reading “\(e.name)”…"), total: e.size, cancel: token) }
         }
@@ -627,7 +680,7 @@ final class AppModel: ObservableObject {
                 return copy
             })
         } catch { result = .failure(error) }
-        sheet.cancel()
+        slow.cancel()
         if busy?.cancel === token { busy = nil }
         guard volume === vol else { return }
         switch result {
@@ -682,6 +735,7 @@ final class AppModel: ObservableObject {
         return await withCheckedContinuation { response in
             conflictResponse = response
             applyChoiceToRemainder = false
+            resolvingConflicts = true
             importConflict = conflict
         }
     }
@@ -697,6 +751,7 @@ final class AppModel: ObservableObject {
     private func performAdd(_ urls: [URL], into folder: String, on destination: UDFVolume) async {
         defer {
             preparingImport = false
+            resolvingConflicts = false
             importChoices.removeAll()
         }
         let groups: [DiscImportGroup]
@@ -712,6 +767,8 @@ final class AppModel: ObservableObject {
             })
             guard let plan, !plan.isEmpty, !Task.isCancelled, volume === destination, path == folder else { return }
             groups = plan
+            resolvingConflicts = false
+            filter = ""   // the new items should be in view
         } catch {
             errorTitle = L("无法准备添加文件", "Could Not Prepare the Import")
             errorMessage = error.localizedDescription
@@ -781,6 +838,11 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func askForFolderName() {
+        newFolderName = L("新建文件夹", "New Folder")
+        askingFolderName = true
+    }
+
     func makeFolder(named name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         guard canWrite, !trimmed.isEmpty else { return }
@@ -806,7 +868,14 @@ final class AppModel: ObservableObject {
     // MARK: Sorting
 
     private func resort() {
-        displayedEntries = sortKey.sorted(entries, ascending: sortAscending, kind: FileKinds.kind(of:))
+        let shown = filter.isEmpty ? entries : entries.filter { $0.name.localizedStandardContains(filter) }
+        displayedEntries = sortKey.sorted(shown, ascending: sortAscending, kind: FileKinds.kind(of:))
+    }
+
+    private func filterChanged() {
+        resort()
+        let shown = Set(displayedEntries.map(\.id))
+        if !selection.isSubset(of: shown) { selection.formIntersection(shown) }   // never act on hidden items
     }
 
     private func sortChanged() {

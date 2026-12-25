@@ -43,18 +43,28 @@ extension View {
         }
     }
 
-    /// The main button of a sheet or dialog.
+    /// A secondary button next to the prominent one.
+    @ViewBuilder
+    func glassButton() -> some View {
+        if #available(macOS 26.0, *) {
+            buttonStyle(.glass).buttonBorderShape(.capsule)
+        } else {
+            buttonStyle(.bordered)
+        }
+    }
+
+    /// The main button of a view, sheet or dialog.
     @ViewBuilder
     func prominentButton() -> some View {
         if #available(macOS 26.0, *) {
-            buttonStyle(.glassProminent)
+            buttonStyle(.glassProminent).buttonBorderShape(.capsule)
         } else {
             buttonStyle(.borderedProminent)
         }
     }
 }
 
-/// Outline used while files are dragged over the list; follows the window's corner radius on macOS 26.
+/// Outline used while files are dragged over the window; follows the window's corner radius on macOS 26.
 struct DropHighlight: View {
     var body: some View {
         if #available(macOS 26.0, *) {

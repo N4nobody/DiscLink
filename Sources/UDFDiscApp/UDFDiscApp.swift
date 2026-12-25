@@ -25,7 +25,7 @@ struct UDFDiscApp: App {
         Window(AppName.display, id: "main") {
             ContentView()
                 .environmentObject(model)
-                .frame(minWidth: 760, minHeight: 440)
+                .frame(minWidth: 680, minHeight: 460)
                 .onAppear {
                     delegate.model = model
                     // `UDFDiscApp <image>` opens an image straight away (handy for testing).
@@ -36,12 +36,14 @@ struct UDFDiscApp: App {
                     for arg in images { model.addImage(URL(fileURLWithPath: arg)) }
                 }
         }
+        .defaultSize(width: 880, height: 640)
+        .windowToolbarStyle(.unified(showsTitle: false))   // the name is next to the disc
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button(L("添加文件…", "Add Files…")) { model.addPanel() }
                     .keyboardShortcut("a", modifiers: [.command, .shift])
                     .disabled(!model.acceptsCommands || !model.canWrite)
-                Button(L("新建文件夹…", "New Folder…")) { model.newFolderName = L("新建文件夹", "New Folder"); model.askingFolderName = true }
+                Button(L("新建文件夹…", "New Folder…")) { model.askForFolderName() }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
                     .disabled(!model.acceptsCommands || !model.canWrite)
                 Divider()
@@ -58,15 +60,20 @@ struct UDFDiscApp: App {
                     .keyboardShortcut(.delete, modifiers: .command)
                     .disabled(!model.acceptsCommands || !model.canWrite || model.selection.isEmpty)
                 Divider()
-                Button(L("打开镜像…", "Open Disc Image…")) { model.openImagePanel() }.keyboardShortcut("o")
+                Button(L("打开镜像…", "Open Disc Image…")) { model.openImagePanel() }.keyboardShortcut("o").disabled(model.isWorking)
                 Button(L("推出光盘", "Eject Disc")) {
                     if let d = model.currentDrive { Task { await model.eject(d) } }
                 }
                 .keyboardShortcut("e")
-                .disabled(model.currentDrive == nil || model.busy != nil)
+                .disabled(model.currentDrive == nil || model.isWorking)
                 Button(L("关闭光盘", "Close Disc")) { Task { await model.closeSource() } }
                     .keyboardShortcut("w", modifiers: [.command, .shift])
-                    .disabled(model.source == nil || model.busy != nil)
+                    .disabled(model.source == nil || model.isWorking)
+            }
+            CommandGroup(after: .textEditing) {
+                Button(L("在此文件夹中查找", "Find in This Folder")) { FilterField.focus() }
+                .keyboardShortcut("f")
+                .disabled(!model.acceptsCommands)
             }
             // View menu: Sort By, like the Finder.
             CommandGroup(after: .toolbar) {

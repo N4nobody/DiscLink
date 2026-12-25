@@ -34,20 +34,23 @@ On real drives only DVD-R has been tested so far, see [Test status](#test-status
 **Opening and closing**
 
 - A disc in a drive opens automatically, whether it was already there when the app starts or you insert it while the app is running. After “Close Disc” it stays closed until you insert another disc (or eject and reinsert it).
-- You can also pick a drive in the sidebar, or open a disc image with “Open Disc Image…” (an image path given on the command line takes priority).
+- The menu at the top center shows which drive or image is in use. Click it to switch to another drive, or to open a disc image with “Open Disc Image…” (an image path given on the command line takes priority).
 - While the app has a disc open it holds the drive exclusively, so the disc doesn't appear in the Finder. To use it there, choose “Close Disc” (⇧⌘W) or quit the app; macOS then mounts it again.
-- Eject: the ⏏ button next to the drive in the sidebar, its context menu, File › Eject Disc (⌘E) or the More menu. With no disc in the drive, ⏏ opens the tray.
+- Eject: the Eject button next to the disc, the menu at the top center, or File › Eject Disc (⌘E). With no disc in the drive, click Open Tray.
 
 **Browsing and previewing**
 
-- Double-click a folder to open it; the path at the top takes you back up. Double-click a file, or select it and press Space, to preview it without exporting it first. Previews are temporary read-only copies that are deleted when you quit; changes to them never reach the disc.
+- The top of the window is your disc. The blue part of its ring is the space in use (orange when the disc is nearly full), and next to it are the name, the kind of disc and the free space, or the reason why it can't be written. Hover over the kind of disc to see what it allows. In a folder, or when you scroll down, this shrinks to a strip to make room for your files; click the small disc to go back to the top level.
+- Double-click a folder to open it; the path above the list takes you back up. Double-click a file, or select it and press Space, to preview it without exporting it first. Previews are temporary read-only copies that are deleted when you quit; changes to them never reach the disc.
 - Sorting: click a column header (Name, Kind, Size, Date Modified), click again to reverse. Folders stay on top, names sort naturally (“file2” before “file10”), and your choice is remembered.
-- The top right shows what kind of disc it is; hover over it to see what that disc allows. The bottom bar shows whether the disc can be written (and why not, if it can't), the number of items or the size of the selection, and the free space.
+- Finding files: type in the field at the top right (⌘F) to show only the items in the current folder whose names contain that text. Subfolders aren't searched.
+- The bottom shows the number of items. Select files and Quick Look, Export and Delete appear there.
 
 **Copying to the disc**
 
-- Drag files or folders from the Finder onto the file list, including its empty space, to copy them into the current folder, or use “Add Files”. The space for the whole batch is worked out before writing begins, and everything written is read back and verified.
+- Drag files or folders from the Finder into the window to copy them into the current folder, or use “Add Files”. The space for the whole batch is worked out before writing begins, and everything written is read back and verified.
 - For matching filenames, choose Replace, Keep Both or Skip; Keep Both previews the new name, such as “Report 2.docx”. Matching folders can be merged, with a separate choice for conflicting files inside. A choice can apply to later conflicts of the same type.
+- While writing, the disc turns and its ring shows the progress; next to it you see how much has been written and about how long is left. The window can't be closed and the app can't be quit until it has finished.
 - Writing can be cancelled: the item being written won't appear on the disc, and items finished before it stay. On write-once discs, what was already recorded can't be reclaimed and takes up some space.
 - Don't cut the power or unplug the drive while writing; to stop, use Cancel. If it does happen, see [Discs with an interrupted write](#discs-with-an-interrupted-write).
 - If the app says further writes are disabled, close and reopen the disc and check the files you just added before adding anything again.
@@ -81,6 +84,7 @@ Files from the unfinished write can't be recovered; add them again after the rep
 | Enclosing folder | ⌘↑ | Export | ⇧⌘E |
 | Find by name | Type its first letters | Delete | ⌘⌫ |
 | Refresh | ⌘R | Eject disc | ⌘E |
+| Find | ⌘F | Close disc | ⇧⌘W |
 
 ## Test status
 
@@ -182,7 +186,7 @@ The unit tests are a plain executable because XCTest and Swift Testing need a fu
 | `UDFKit/AutoOpenPolicy.swift` | Deciding when a disc in a drive opens by itself |
 | `UDFKit/EntrySort.swift` | Sorting the file list |
 | `Sources/udfdisc/` | Command-line tool |
-| `Sources/UDFDiscApp/` | The SwiftUI app; `Glass.swift` holds the Liquid Glass effects and their fallbacks for older systems |
+| `Sources/UDFDiscApp/` | The SwiftUI app: `DiscHome.swift` is the page of an open disc, `DiscStage.swift` the one shown without a disc, `DiscArt.swift` draws the disc, `DiscFileTable.swift` is the file list, `Glass.swift` holds the Liquid Glass effects and their fallbacks for older systems |
 | `scripts/build_app.sh` | Builds the .app, including the icon |
 | `scripts/make_icon.swift`, `Resources/` | Draws the app icon: `flat` draws the single picture, `layers` draws the four layers of the layered icon (disc, glass ring, blue puck, arrows) into `AppIcon.icon/Assets`; the glass and refraction settings are in `AppIcon.icon/icon.json` |
 | `Tests/UnitTests/` | Unit tests |

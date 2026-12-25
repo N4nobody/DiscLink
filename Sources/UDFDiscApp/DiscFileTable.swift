@@ -14,10 +14,9 @@ struct DiscFileTable: NSViewRepresentable {
         let table = FileList()
         let coordinator = context.coordinator
         table.style = .inset
-        table.usesAlternatingRowBackgroundColors = true
         table.allowsMultipleSelection = true
         table.allowsColumnReordering = false
-        table.rowHeight = 23
+        table.rowHeight = 30
         table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         for (key, width, minimum): (EntrySort, CGFloat, CGFloat) in
             [(.name, 320, 160), (.kind, 110, 70), (.size, 90, 70), (.date, 140, 110)] {
@@ -44,12 +43,17 @@ struct DiscFileTable: NSViewRepresentable {
         scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true
         scroll.documentView = table
+        // One background for the whole window, drawn behind the disc and the list.
+        table.backgroundColor = .clear
+        scroll.drawsBackground = false
         return scroll
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let table = scroll.documentView as? NSTableView else { return }
         context.coordinator.update(table)
+        // Only the rows: a faded header turns into a black bar in dark mode.
+        table.alphaValue = model.showsActivity ? 0.5 : 1
     }
 
     @MainActor
@@ -57,6 +61,7 @@ struct DiscFileTable: NSViewRepresentable {
         private let model: AppModel
         private var rows: [UDFEntry] = []
         private var updating = false
+        private var shownPath: String?
         private let dates: DateFormatter = {
             let f = DateFormatter()
             f.dateStyle = .short
@@ -80,6 +85,11 @@ struct DiscFileTable: NSViewRepresentable {
             }
             let selection = IndexSet(rows.indices.filter { model.selection.contains(rows[$0].id) })
             if table.selectedRowIndexes != selection { table.selectRowIndexes(selection, byExtendingSelection: false) }
+            // Every folder starts at its top, not where the last one was scrolled to.
+            if shownPath != model.path, rows.first.map({ ($0.path as NSString).deletingLastPathComponent == model.path }) ?? true {
+                shownPath = model.path
+                if !rows.isEmpty { table.scrollRowToVisible(selection.first ?? 0) }
+            }
         }
 
         func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
@@ -193,6 +203,22 @@ private final class FileImportScrollView: NSScrollView {
         name.width = max(name.minWidth, name.width + contentSize.width - used)
     }
 
+    /// Scrolling down into a long list gives it the room the disc takes up; pulling down again
+    /// at the top brings the disc back. This follows the wheel and not the scroll position, which
+    /// also changes when the list gets taller, so the two can't chase each other.
+    override func scrollWheel(with event: NSEvent) {
+        super.scrollWheel(with: event)
+        guard let model, let table = documentView as? NSTableView, table.numberOfRows > 0 else { return }
+        let clip = contentView
+        let room = clip.bounds.height - clip.contentInsets.top - clip.contentInsets.bottom
+        let overflows = table.rect(ofRow: table.numberOfRows - 1).maxY > room
+        if event.scrollingDeltaY < -1, overflows, !model.headerCollapsed, model.pathComponents.isEmpty {
+            model.headerCollapsed = true
+        } else if event.scrollingDeltaY > 1, model.headerCollapsed, clip.bounds.minY <= 1 - clip.contentInsets.top {
+            model.headerCollapsed = false
+        }
+    }
+
     private func canImport(_ sender: NSDraggingInfo) -> Bool {
         guard model?.canWrite == true, (sender.draggingSource as? NSTableView) !== documentView else { return false }
         return sender.draggingPasteboard.availableType(from: [.fileURL, Self.finderFileList]) != nil
@@ -277,10 +303,10 @@ private final class FileCell: NSTableCellView {
             imageView = icon
             NSLayoutConstraint.activate([icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
                                          icon.centerYAnchor.constraint(equalTo: centerYAnchor),
-                                         icon.widthAnchor.constraint(equalToConstant: 18), icon.heightAnchor.constraint(equalToConstant: 18)])
+                                         icon.widthAnchor.constraint(equalToConstant: 22), icon.heightAnchor.constraint(equalToConstant: 22)])
             textLeading = icon.trailingAnchor
         }
-        NSLayoutConstraint.activate([text.leadingAnchor.constraint(equalTo: textLeading, constant: key == .name ? 6 : 2),
+        NSLayoutConstraint.activate([text.leadingAnchor.constraint(equalTo: textLeading, constant: key == .name ? 8 : 2),
                                      text.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
                                      text.centerYAnchor.constraint(equalTo: centerYAnchor)])
     }
