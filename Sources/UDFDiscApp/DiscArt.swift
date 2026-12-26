@@ -213,12 +213,25 @@ private struct Annulus: Shape {
 }
 
 /// A breath of color behind the disc; the rest of the window is plain.
+///
+/// In full screen the toolbar is a window of its own with its own background, so color below it
+/// would end in a hard edge. Beside a camera housing the system keeps the top of the screen
+/// black; in dark mode the page grows out of that black instead.
 struct DiscGlow: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.colorScheme) private var colorScheme
     var tint = Color.accentColor
     var height: CGFloat
+    /// The page reaches the top of the screen in full screen, with no toolbar in between.
+    var reachesTop = false
+
+    private var colors: [Color] {
+        guard model.isFullScreen else { return [tint.opacity(0.16), tint.opacity(0.05), .clear] }
+        return reachesTop && colorScheme == .dark && model.belowCamera ? [.black, .black.opacity(0.45), .clear] : [.clear]
+    }
 
     var body: some View {
-        LinearGradient(colors: [tint.opacity(0.16), tint.opacity(0.05), .clear], startPoint: .top, endPoint: .bottom)
+        LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom)
             .frame(height: height)
             .frame(maxHeight: .infinity, alignment: .top)
             .background(Color(nsColor: .controlBackgroundColor))

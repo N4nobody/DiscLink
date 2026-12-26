@@ -35,7 +35,7 @@ struct DiscStage: View {
         .ignoresSafeArea()
         .animation(reduceMotion ? nil : .spring(duration: 0.75, bounce: 0.18), value: waiting)
         .animation(reduceMotion ? nil : .spring(duration: 0.4, bounce: 0.3), value: stage.targeted)
-        .background { DiscGlow(height: 340) }
+        .background { DiscGlow(height: 340, reachesTop: true) }
         .overlay { if stage.targeted { DropHighlight().allowsHitTesting(false).ignoresSafeArea() } }
         .dropDestination(for: URL.self) { urls, _ in
             guard !model.isWorking, let url = urls.lazy.map({ ($0 as NSURL).filePathURL ?? $0 }).first(where: { $0.isFileURL && !$0.hasDirectoryPath }) else { return false }

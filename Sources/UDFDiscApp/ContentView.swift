@@ -15,6 +15,13 @@ struct ContentView: View {
         .navigationTitle(model.info?.name ?? AppName.display)
         .toolbar { toolbar }
         .toolbarBackground(.hidden, for: .windowToolbar)   // the color behind the disc runs up to the window's edge
+        // In full screen the toolbar draws a bar of its own, which the empty one of the start page has no use for.
+        .toolbar(model.isFullScreen && model.info == nil ? .hidden : .automatic, for: .windowToolbar)
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { model.fullScreenChanged($0, true) }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) { model.fullScreenChanged($0, false) }
+        // A window that comes back in full screen after a restart may have announced it before this view was there.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { model.fullScreenChanged($0) }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { model.fullScreenChanged($0) }
         .sheet(isPresented: Binding(get: { model.resolvingConflicts }, set: { _ in })) {
             if let conflict = model.importConflict {
                 ImportConflictView(conflict: conflict).environmentObject(model)

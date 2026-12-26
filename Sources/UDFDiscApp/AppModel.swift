@@ -138,6 +138,9 @@ final class AppModel: ObservableObject {
     @Published var errorMessage: String?
     /// Title of the error alert; most errors are failed operations.
     @Published var errorTitle = L("操作失败", "Something Went Wrong")
+    @Published private(set) var isFullScreen = false
+    /// The screen has a camera housing, next to which full-screen windows don't reach.
+    private(set) var belowCamera = false
     @Published var openError: String?
     /// The disc or image that couldn't be opened isn't UDF, so it's one for the Finder.
     @Published private(set) var foreignDisc = false
@@ -569,6 +572,14 @@ final class AppModel: ObservableObject {
         guard !isWorking else { return }
         if !images.contains(url) { images.append(url) }
         Task { await open(.image(url)) }
+    }
+
+    /// The window enters or leaves full screen, or (without a value) should be asked.
+    func fullScreenChanged(_ notification: Notification, _ full: Bool? = nil) {
+        guard let window = notification.object as? NSWindow, !(window is NSPanel), window.toolbar != nil else { return }
+        belowCamera = (window.screen?.safeAreaInsets.top ?? 0) > 0
+        let full = full ?? window.styleMask.contains(.fullScreen)
+        if full != isFullScreen { isFullScreen = full }
     }
 
     // MARK: Browsing
