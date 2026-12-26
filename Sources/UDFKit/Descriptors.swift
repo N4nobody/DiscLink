@@ -173,6 +173,20 @@ enum CS0 {
         return out
     }
 
+    /// Fills a fixed-size dstring field, leaving out characters that no longer fit.
+    static func encodeD(_ s: String, _ size: Int) -> [UInt8] {
+        var s = s
+        while encode(s).count > size - 1 { s.removeLast() }
+        let used = s.isEmpty ? [] : encode(s)
+        return used + [UInt8](repeating: 0, count: size - 1 - used.count) + [UInt8(used.count)]
+    }
+
+    /// The character set every UDF descriptor names.
+    static var charspec: [UInt8] {
+        let name = Array("OSTA Compressed Unicode".utf8)
+        return [0] + name + [UInt8](repeating: 0, count: 63 - name.count)
+    }
+
     /// Decodes a fixed-size dstring field whose last byte holds the used length.
     static func decodeD(_ b: [UInt8], _ o: Int, _ size: Int) -> String {
         let len = Int(b[o + size - 1])

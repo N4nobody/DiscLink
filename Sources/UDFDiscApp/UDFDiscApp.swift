@@ -66,6 +66,7 @@ struct UDFDiscApp: App {
                     .disabled(!model.acceptsCommands || !model.canWrite || model.selection.isEmpty)
                 Divider()
                 Button(L("打开镜像…", "Open Disc Image…")) { model.openImagePanel() }.keyboardShortcut("o").disabled(model.isWorking)
+                Button(L("格式化空白盘…", "Format Blank Disc…")) { model.askToFormat() }.disabled(model.blankDisc == nil || model.isWorking)
                 Button(L("推出光盘", "Eject Disc")) {
                     if let d = model.currentDrive { Task { await model.eject(d) } }
                 }

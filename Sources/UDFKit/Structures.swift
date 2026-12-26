@@ -63,6 +63,29 @@ final class FileEntry {
     var adOffset: Int { (extended ? 216 : 176) + eaLength }
     var modified: Date? { Timestamp.decode(raw, modTimeOffset) }
     var inlineData: [UInt8] { Array(raw[adOffset ..< adOffset + adLength]) }
+
+    /// A new entry without contents, unique ID or tag.
+    static func template(blockSize: Int, directory: Bool, now: Date, modified: Date?) -> [UInt8] {
+        var b = [UInt8](repeating: 0, count: blockSize)
+        // ICB tag
+        b.put32(16, 0)              // prior recorded number of direct entries
+        b.put16(20, 4)              // strategy type 4
+        b.put16(24, 1)              // maximum number of entries
+        b[27] = directory ? 4 : 5   // file type
+        b.put16(34, 0)              // flags (allocation type set later)
+        b.put32(36, 0xFFFF_FFFF)    // uid
+        b.put32(40, 0xFFFF_FFFF)    // gid
+        // Read/write/change-attribute/delete for owner, group and others; directories also searchable.
+        let p: UInt32 = directory ? 0x1F : 0x1E
+        b.put32(44, p | p << 5 | p << 10)
+        b.put16(48, 1)              // link count
+        Timestamp.encode(now, into: &b, 72)
+        Timestamp.encode(modified ?? now, into: &b, 84)
+        Timestamp.encode(now, into: &b, 96)
+        b.put32(108, 1)             // checkpoint
+        EntityID.implementation.write(&b, 128)
+        return b
+    }
 }
 
 /// A File Identifier Descriptor (one name in a directory).

@@ -1206,6 +1206,7 @@ await runDiscImportTests()
 await runCancelTests()
 runAutoOpenTests()
 runRecoveryTests()
+runFormatTests()
 
 // MARK: - Report
 

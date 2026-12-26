@@ -95,12 +95,14 @@ struct DiscStage: View {
     private var text: some View {
         if let busy = model.busy {
             working(busy)
+        } else if let blank = model.blankDisc {
+            self.blank(blank)
         } else if model.foreignDisc {
             foreign
         } else if model.interruptedDisc {
             interrupted
         } else if let error = model.openError {
-            message(L("无法读取这张光盘", "Can't Read This Disc"), error) {
+            message(model.formatFailed ? L("格式化没有完成", "The Disc Wasn't Formatted") : L("无法读取这张光盘", "Can't Read This Disc"), error) {
                 if let s = model.source { button(L("重试", "Try Again"), main: true) { Task { await model.open(s) } } }
             }
         } else if let d = model.drives.first(where: \.hasDisc) {
@@ -112,7 +114,7 @@ struct DiscStage: View {
         }
     }
 
-    private var hasProblem: Bool { model.busy == nil && (model.interruptedDisc || (model.openError != nil && !model.foreignDisc)) }
+    private var hasProblem: Bool { model.busy == nil && (model.interruptedDisc || (model.openError != nil && !model.foreignDisc && model.blankDisc == nil)) }
 
     private var badge: some View {
         Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor).font(.system(size: 34))
@@ -159,13 +161,26 @@ struct DiscStage: View {
         .monospacedDigit()
     }
 
+    /// Nothing on it yet: offer to format it the way Windows does.
+    private func blank(_ disc: BlankDisc) -> some View {
+        let isDrive = model.currentDrive != nil
+        let purpose = L("格式化之后，就能像 U 盘一样往里放文件，在 Windows 上也能继续读写。", "Once it's formatted you can put files on it like on a USB drive, and go on in Windows too.")
+        let caution = !disc.isRewritable ? L("这种盘只能格式化一次。", "This kind of disc can be formatted only once.")
+            : disc.needsLongFormat ? L("光驱要先处理整张盘，可能要十几分钟到一小时。", "The drive has to go over the whole disc first, which can take from a quarter of an hour to an hour.") : nil
+        return message(isDrive ? L("这是一张空白盘", "This Disc Is Blank") : L("这是一个空白镜像", "This Image Is Blank"),
+                       "\(disc.profile) · \(fmt(disc.capacity))\n\n" + [purpose, caution].compactMap { $0 }.joined(separator: "\n")) {
+            button(L("格式化…", "Format…"), main: true) { model.askToFormat() }
+            if let d = model.currentDrive { button(L("推出", "Eject")) { Task { await model.eject(d) } } }
+        }
+    }
+
     /// The disc is fine, just not for this app; point to where it does work.
     private var foreign: some View {
         let isDrive = model.currentDrive != nil
         return message(isDrive ? L("这张光盘不是 UDF 格式", "This Isn't a UDF Disc") : L("这个镜像不是 UDF 格式", "This Isn't a UDF Disc Image"),
                        isDrive
-                           ? L("\(AppName.display)负责 Windows“类似于 USB 闪存驱动器”格式的光盘。这张盘已经交还给 macOS：普通的数据盘、音乐 CD 和影碟，过几秒就能照常在访达里使用。如果是空白盘，请先在 Windows 上格式化。",
-                               "\(AppName.display) works with discs formatted in Windows as “Like a USB flash drive”. This one has been handed back to macOS: data discs, music CDs and movies will be in the Finder in a few seconds, as usual. If it's blank, format it in Windows first.")
+                           ? L("\(AppName.display)负责 Windows“类似于 USB 闪存驱动器”格式的光盘。这张盘已经交还给 macOS：普通的数据盘、音乐 CD 和影碟，过几秒就能照常在访达里使用。空白的 BD-R 还不支持。",
+                               "\(AppName.display) works with discs formatted in Windows as “Like a USB flash drive”. This one has been handed back to macOS: data discs, music CDs and movies will be in the Finder in a few seconds, as usual. Blank BD-R discs aren't supported yet.")
                            : L("可以在访达里双击它，让 macOS 试着打开。", "Try double-clicking it in the Finder to open it with macOS.")) {
             button(isDrive ? L("在访达中打开", "Open in Finder") : L("在访达中显示", "Show in Finder"), main: true) { model.revealForeignDisc() }
         }

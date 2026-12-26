@@ -15,6 +15,10 @@ let usage = L("""
   check <目标>                   检查光盘文件系统是否一致
   fix-vat <目标>                 一次性写入盘：在末尾按对齐重新写一份 VAT（不改动文件）
   repair <目标>                  一次性写入盘：写入中断（断电、拔线）后，找回之前的文件并让光盘恢复可用
+  format <目标> <名字>           把空白盘格式化成 Windows“类似于 USB 闪存驱动器”的格式。目标是镜像时新建这个文件
+                                 光驱里的盘要加 --yes 确认；CD-R、DVD±R 只能格式化一次
+                                 --erase 也接受有内容的可擦写盘，盘上的东西会全部丢失
+                                 --size N 新镜像的容量（MB，默认 700）
 
 <目标> 是光盘镜像文件路径，或 drive:1、drive:2 ...（见 drives）
 镜像选项：--packet N 模拟 N 块一包的包写入  --strict 不对齐的写入直接报错
@@ -36,6 +40,10 @@ Usage: udfdisc <command> [options] ...
   fix-vat <target>               Write-once discs: record the VAT again, aligned, at the end (files unchanged)
   repair <target>                Write-once discs: after an interrupted write (power failure, unplugged drive),
                                  find the earlier files and make the disc usable again
+  format <target> <name>         Format a blank disc the way Windows does with “Like a USB flash drive”. For an image, creates the file
+                                 Needs --yes for a disc in a drive; CD-R and DVD±R can be formatted only once
+                                 --erase also takes a rewritable disc with contents, all of which are lost
+                                 --size N  capacity of a new image (MB, default 700)
 
 <target> is a disc image path, or drive:1, drive:2 ... (see drives)
 Image options: --packet N  simulate packet writing with N blocks per packet   --strict  fail unaligned writes
@@ -69,18 +77,28 @@ let packet = Int(option("--packet") ?? "1") ?? 1
 let sequential = flag("--sequential")
 let linkBlocks = Int(option("--link") ?? "0") ?? 0
 let alignBlocks = Int(option("--align") ?? "1") ?? 1
+let erase = flag("--erase")
+let confirmed = flag("--yes")
+let sizeMB = Int(option("--size") ?? "700") ?? 700
 guard let command = args.first else { print(usage); exit(0) }
 args.removeFirst()
 
+func drive(_ t: String) throws -> DriveInfo {
+    let drives = OpticalDrive.list()
+    guard let n = Int(t.dropFirst(6)), n >= 1, n <= drives.count else { throw UDFError(L("没有这台光驱：\(t)", "No such drive: \(t)")) }
+    return drives[n - 1]
+}
+
 func openTarget(_ t: String, write: Bool) throws -> UDFVolume {
-    if t.hasPrefix("drive:") {
-        let drives = OpticalDrive.list()
-        guard let n = Int(t.dropFirst(6)), n >= 1, n <= drives.count else { throw UDFError(L("没有这台光驱：\(t)", "No such drive: \(t)")) }
-        return try open(OpticalDrive(drives[n - 1], allowWrite: write))
-    }
+    if t.hasPrefix("drive:") { return try open(OpticalDrive(drive(t), allowWrite: write)) }
     let dev = try ImageDevice(url: URL(fileURLWithPath: t), writable: write, simulatePacket: packet, strictPackets: strict,
                           sequential: sequential, linkBlocks: linkBlocks, appendAlignment: alignBlocks)
     return try open(dev)
+}
+
+/// Overwrites the line it wrote before, in a terminal only.
+func showProgress(_ text: String) {
+    if isatty(2) == 1 { FileHandle.standardError.write(Data("\r\(text) ".utf8)) }
 }
 
 func open(_ device: SectorDevice) throws -> UDFVolume {
@@ -92,9 +110,9 @@ func open(_ device: SectorDevice) throws -> UDFVolume {
     var shown = -1
     return try UDFVolume.recover(device, progress: { done, total in
         let percent = Int(done * 100 / max(total, 1))
-        guard isatty(2) == 1, percent != shown else { return }
+        guard percent != shown else { return }
         shown = percent
-        FileHandle.standardError.write(Data(L("\r正在查找 \(percent)% ", "\rSearching \(percent)% ").utf8))
+        showProgress(L("正在查找 \(percent)%", "Searching \(percent)%"))
     })
 }
 
@@ -107,6 +125,9 @@ func describe(_ i: UDFVolume.Interruption) -> String {
 }
 
 func size(_ n: UInt64) -> String { ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .file) }
+
+// Falling asleep in the middle of a long write would cut it off.
+let keepingAwake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Working with a disc")
 
 do {
     switch command {
@@ -180,6 +201,35 @@ do {
         try v.repairInterruptedWrite()
         print(L("已修复：目录重新写在光盘末尾（扇区 \(v.vatLocation ?? 0)）。没写完的文件请重新添加", "Repaired: the file table was recorded again at the end of the disc (sector \(v.vatLocation ?? 0)). Add the unfinished files again"))
 
+    case "format":
+        guard args.count == 2 else { fail(usage) }
+        let name = try DiscFormat.checkedName(args[1])
+        let device: SectorDevice
+        if args[0].hasPrefix("drive:") {
+            device = try OpticalDrive(drive(args[0]), allowWrite: true)
+            let blank = device.blankDisc()
+            guard blank != nil || erase else { throw UDFError(L("这张盘不是空白的，没有动它。可擦写盘可以加 --erase，盘上的东西会全部丢失", "This disc isn't blank; it was left alone. A rewritable disc can be formatted with --erase, which destroys everything on it")) }
+            if let blank {
+                print(L("空白盘：\(blank.profile)，\(size(blank.capacity))", "Blank disc: \(blank.profile), \(size(blank.capacity))"))
+                if !blank.isRewritable { print(L("这种盘只能写一次，格式化后不能还原成空白盘", "This kind of disc is write-once: after formatting it can't be made blank again")) }
+                if blank.needsLongFormat { print(L("光驱要先处理整张盘，可能要十几分钟到一小时，中途不能停", "The drive has to go over the whole disc first. That can take from a few minutes up to an hour and can't be stopped")) }
+            }
+            guard confirmed else { fail(L("确定要格式化的话，请加上 --yes 再运行一次", "To go ahead, run this again with --yes")) }
+        } else {
+            device = try ImageDevice.blank(at: URL(fileURLWithPath: args[0]), sectors: UInt32(clamping: sizeMB * 512), packet: packet, strictPackets: strict,
+                                           sequential: sequential, linkBlocks: linkBlocks, appendAlignment: alignBlocks)
+        }
+        var shown = -1
+        try DiscFormat.format(device, name: name, erase: erase) { done in
+            let percent = Int(done * 100)
+            guard percent != shown else { return }
+            shown = percent
+            showProgress(L("光驱正在格式化 \(percent)%", "The drive is formatting \(percent)%"))
+        }
+        let v = try UDFVolume.open(device)
+        print(L("已格式化：\(v.volumeName)，可用 \(size(v.freeBytes))", "Formatted: \(v.volumeName), \(size(v.freeBytes)) available"))
+        print(L("布局：\(v.layoutDescription)", "Layout: \(v.layoutDescription)"))
+
     case "sector":   // troubleshooting: what a physical sector holds
         guard args.count == 2, let lba = UInt32(args[1]) else { fail(usage) }
         let v = try openTarget(args[0], write: false)
@@ -187,10 +237,8 @@ do {
         print(v.describeSector(b, at: lba))
 
     case "eject":
-        guard args.count == 1, args[0].hasPrefix("drive:"), let n = Int(args[0].dropFirst(6)) else { fail(usage) }
-        let drives = OpticalDrive.list()
-        guard n >= 1, n <= drives.count else { throw UDFError(L("没有这台光驱：\(args[0])", "No such drive: \(args[0])")) }
-        try OpticalDrive.eject(drives[n - 1])
+        guard args.count == 1, args[0].hasPrefix("drive:") else { fail(usage) }
+        try OpticalDrive.eject(drive(args[0]))
         print(L("已推出", "Ejected"))
 
     case "mkdir":

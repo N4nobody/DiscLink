@@ -63,6 +63,8 @@ struct Busy {
     var verifying = false
     /// Looking for something that can turn up any moment: `total` is only the upper limit.
     var searching = false
+    /// The drive formats the whole disc: `done` and `total` aren't bytes, only the share counts.
+    var formatting = false
     /// nil when the operation can't be stopped.
     var cancel: CancelToken?
     var started = Date()
@@ -81,6 +83,10 @@ struct Busy {
 
     /// "43% · 129 MB / 300 MB · about 2 minutes left"; nil when the amount isn't known.
     var detail: String? {
+        if formatting {
+            let share = fraction.map { [L("\(Int($0 * 100))%", "\(Int($0 * 100))%"), timeLeft].compactMap { $0 }.joined(separator: " · ") }
+            return [share, L("请不要断开光驱，也不要让 Mac 关机。", "Don't disconnect the drive or shut down your Mac.")].compactMap { $0 }.joined(separator: "\n")
+        }
         guard let fraction else { return nil }
         if searching { return L("已查找 \(fmt(done))，最多 \(fmt(total))", "Searched \(fmt(done)) of at most \(fmt(total))") }
         // With two passes the byte count is the average of written and verified.
@@ -148,6 +154,12 @@ final class AppModel: ObservableObject {
     /// The disc's last write was cut off and its files have to be searched for.
     @Published private(set) var interruptedDisc = false
     @Published var confirmingRepair = false
+    /// There is nothing on the disc yet, and it can be formatted.
+    @Published private(set) var blankDisc: BlankDisc?
+    /// `openError` is about a format that went wrong.
+    @Published private(set) var formatFailed = false
+    @Published var askingDiscName = false
+    @Published var newDiscName = ""
     @Published var checkReport: CheckReport?
     /// A write waiting for the one-time "real disc" confirmation.
     @Published var pendingWrite: (() -> Void)?
@@ -211,7 +223,16 @@ final class AppModel: ObservableObject {
     var activity: Busy? { busy ?? (preparingImport ? Busy(title: L("正在核对文件名…", "Checking filenames…")) : nil) }
     var canCancelActivity: Bool { busy?.cancel != nil || (busy == nil && preparingImport) }
 
+    private var keepingAwake: NSObjectProtocol?
+
     private func activityChanged() {
+        // A Mac left alone falls asleep in the middle of a long write, which would cut it off.
+        if isWorking, keepingAwake == nil {
+            keepingAwake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Working with a disc")
+        } else if !isWorking, let k = keepingAwake {
+            ProcessInfo.processInfo.endActivity(k)
+            keepingAwake = nil
+        }
         guard isWorking else {
             activityDelay?.cancel()
             activityDelay = nil
@@ -393,9 +414,10 @@ final class AppModel: ObservableObject {
         } catch {
             // The failed attempt has let go of the drive already; macOS mounts the disc again.
             if let d = currentDrive { autoOpen.markReleased(d.stableID) }
+            blankDisc = (error as? BlankDiscError)?.disc
             foreignDisc = error is NotUDFError
             interruptedDisc = error is MissingVATError || error is UDFCancelled   // stopping the search leads back to the offer
-            openError = foreignDisc || interruptedDisc ? error.localizedDescription
+            openError = blankDisc != nil || foreignDisc || interruptedDisc ? error.localizedDescription
                 : L("打开光盘失败。", "Opening the disc failed.") + "\n\n" + error.localizedDescription
         }
     }
@@ -404,21 +426,97 @@ final class AppModel: ObservableObject {
         openError = nil
         foreignDisc = false
         interruptedDisc = false
+        blankDisc = nil
+        formatFailed = false
+        askingDiscName = false
+        newDiscName = ""
+    }
+
+    /// Asks for the name of the blank disc, which is also the confirmation.
+    func askToFormat() {
+        guard blankDisc != nil, busy == nil else { return }
+        if newDiscName.isEmpty {       // otherwise it is a name they typed that couldn't be used
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.dateFormat = "yyyy-MM-dd"
+            newDiscName = f.string(from: Date())
+        }
+        askingDiscName = true
+    }
+
+    /// Formats the blank disc and opens it.
+    func formatDisc(named name: String) async {
+        guard let blank = blankDisc, busy == nil, var target = source else { return }
+        do { _ = try DiscFormat.checkedName(name) } catch {
+            errorTitle = L("不能用这个名字", "This Name Can't Be Used")
+            errorMessage = error.localizedDescription
+            return
+        }
+        busy = Busy(title: blank.needsLongFormat ? L("光驱正在格式化整张盘…", "The drive is formatting the whole disc…") : L("正在格式化光盘…", "Formatting the disc…"),
+                    writes: true, formatting: true)
+        openingDrive = currentDrive?.stableID
+        defer { busy = nil; openingDrive = nil }
+        if case .drive(let old) = target {
+            guard let now = await currentEntry(of: old, while: { self.source == target }) else { return }
+            target = .drive(now)
+        }
+        clearOpenError()
+        var last = Date.distantPast
+        do {
+            let vol = try await run { [weak self] _ in
+                let device: SectorDevice
+                switch target {
+                case .drive(let d): device = try OpticalDrive(d, allowWrite: true)
+                case .image(let url): device = try ImageDevice(url: url, writable: true)
+                }
+                do {
+                    guard device.blankDisc() == blank else { throw UDFError(L("光驱里的盘和刚才的不一样了，没有动它。", "The disc in the drive isn't the same as before, so it was left alone.")) }
+                    try DiscFormat.format(device, name: name) { done in
+                        let now = Date()
+                        guard done >= 1 || now.timeIntervalSince(last) > 0.1 else { return }
+                        last = now
+                        DispatchQueue.main.async { self?.busy?.done = UInt64(done * 10000); self?.busy?.total = 10000 }
+                    }
+                    return try UDFVolume.open(device)
+                } catch { device.close(); throw error }
+            }
+            volume = vol
+            source = target
+            dragExportSource = CancelToken()
+            path = ""
+            confirmedRealDiscWrite = true      // they have just agreed to more than that
+        } catch {
+            if let d = currentDrive { autoOpen.markReleased(d.stableID) }
+            formatFailed = true
+            openError = error.localizedDescription + "\n\n" + (blank.isRewritable
+                ? L("这种盘可以重新格式化，请再试一次。", "This kind of disc can be formatted again, so try once more.")
+                : L("如果已经写了一部分，这张盘就不能再用了，请换一张新盘。", "If part of it has been written already, this disc can't be used any more; take a new one."))
+            return
+        }
+        do { try await refreshContents() } catch {
+            openError = L("光盘已经格式化，但第一次读取没有成功。请推出后重新放入。", "The disc has been formatted, but reading it for the first time failed. Eject it and put it back in.") + "\n\n" + error.localizedDescription
+        }
+    }
+
+    /// Letting go of a drive gives it a new entry in the system, which takes a moment to appear.
+    private func currentEntry(of old: DriveInfo, while wanted: () -> Bool) async -> DriveInfo? {
+        for _ in 0 ..< 10 {
+            refreshDrives()
+            guard wanted() else { return nil }
+            if let now = drives.first(where: { $0.stableID == old.stableID }) { return now }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        errorTitle = L("没有找到光驱", "Drive Not Found")
+        errorMessage = L("请确认光驱已经连接，再试一次。", "Make sure the drive is connected, then try again.")
+        return nil
     }
 
     /// Searches the disc that couldn't be opened for the files from before the interrupted write.
     func recoverFiles() async {
         guard interruptedDisc, busy == nil, let target = source else { return }
         guard case .drive(let old) = target else { return await open(target, recovering: true) }
-        // The failed attempt let go of the drive, and macOS takes a moment to list it anew.
-        for _ in 0 ..< 10 {
-            refreshDrives()
-            guard interruptedDisc, busy == nil, source == target else { return }
-            if let now = drives.first(where: { $0.stableID == old.stableID }) { return await open(.drive(now), recovering: true) }
-            try? await Task.sleep(for: .milliseconds(500))
-        }
-        errorTitle = L("没有找到光驱", "Drive Not Found")
-        errorMessage = L("请确认光驱已经连接，再试一次。", "Make sure the drive is connected, then try again.")
+        guard let now = await currentEntry(of: old, while: { interruptedDisc && busy == nil && source == target }) else { return }
+        await open(.drive(now), recovering: true)
     }
 
     /// Makes a disc whose last write was cut off usable again.

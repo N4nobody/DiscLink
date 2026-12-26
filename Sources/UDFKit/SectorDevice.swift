@@ -33,6 +33,12 @@ public protocol SectorDevice: AnyObject {
     /// Makes write-once media appendable again after an interrupted write, if the drive needs to
     /// be told. Existing data is never touched.
     func repairRecording() throws
+    /// The drive replaces bad sectors by itself (DVD-RAM, BD-RE). Otherwise that is up to the file system.
+    var managesDefects: Bool { get }
+    /// What can be formatted when no file system was found; nil if there is other content.
+    func blankDisc() -> BlankDisc?
+    /// Readies the medium for `DiscFormat`: afterwards all of it can be written.
+    func prepareForFormatting(progress: (Double) -> Void) throws
     func close()
 }
 
@@ -43,6 +49,9 @@ public extension SectorDevice {
     var appendableSectors: UInt32 { 0 }
     var appendAlignment: Int { 1 }
     func repairRecording() throws {}
+    var managesDefects: Bool { packetSectors == 1 }
+    func blankDisc() -> BlankDisc? { nil }
+    func prepareForFormatting(progress: (Double) -> Void) throws {}
 }
 
 /// A device that can replace an unreliable read session without changing the medium.
@@ -75,9 +84,9 @@ public final class ImageDevice: SectorDevice {
     private let handle: FileHandle
 
     public init(url: URL, writable: Bool, sectorSize: Int = 2048, simulatePacket: Int = 1, strictPackets: Bool = false,
-                sequential: Bool = false, linkBlocks: Int = 0, appendAlignment: Int = 1, capacityMB: Int? = nil) throws {
+                sequential: Bool = false, linkBlocks: Int = 0, appendAlignment: Int = 1, capacityMB: Int? = nil, blank: Bool = false) throws {
         let size = (try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
-        guard size >= Int64(sectorSize) * 257 else { throw UDFError(L("镜像文件太小，不是有效的 UDF 光盘镜像", "The image file is too small to be a UDF disc image")) }
+        guard blank || size >= Int64(sectorSize) * 257 else { throw UDFError(L("镜像文件太小，不是有效的 UDF 光盘镜像", "The image file is too small to be a UDF disc image")) }
         if writable {
             guard let h = FileHandle(forUpdatingAtPath: url.path) else { throw UDFError(L("无法以读写方式打开 \(url.lastPathComponent)", "Can't open \(url.lastPathComponent) for writing")) }
             handle = h
@@ -104,6 +113,30 @@ public final class ImageDevice: SectorDevice {
             let defaultSectors = UInt64(700) * 1024 * 1024 / UInt64(sectorSize)
             capacitySectors = max(currentSectors, UInt32(defaultSectors))
         }
+    }
+
+    /// Creates the image of an empty disc of this size: for a write-once one an empty file that
+    /// grows as it is written, otherwise a file full of zeros. Never replaces an existing file.
+    public static func blank(at url: URL, sectors: UInt32, packet: Int = 1, strictPackets: Bool = false,
+                             sequential: Bool = false, linkBlocks: Int = 0, appendAlignment: Int = 1) throws -> ImageDevice {
+        do { try Data().write(to: url, options: .withoutOverwriting) } catch CocoaError.fileWriteFileExists {
+            throw UDFError(L("已经有这个文件了：\(url.lastPathComponent)", "This file already exists: \(url.lastPathComponent)"))
+        }
+        if !sequential {
+            let h = try FileHandle(forWritingTo: url)
+            try h.truncate(atOffset: UInt64(sectors) * 2048)
+            try h.close()
+        }
+        let device = try ImageDevice(url: url, writable: true, simulatePacket: packet, strictPackets: strictPackets, sequential: sequential,
+                                     linkBlocks: linkBlocks, appendAlignment: appendAlignment, blank: true)
+        device.capacitySectors = sectors
+        return device
+    }
+
+    public func blankDisc() -> BlankDisc? {
+        guard readOnlyReason == nil, isSequential ? sectorCount == 0 : looksEmpty({ try readSectors($0, count: 1) }) else { return nil }
+        return BlankDisc(profile: L("镜像", "Image"), capacity: UInt64(isSequential ? capacitySectors : sectorCount) * UInt64(sectorSize),
+                         isRewritable: !isSequential, needsLongFormat: false)
     }
 
     func adoptPartitionCapacity(endSector: UInt64) {
@@ -166,6 +199,18 @@ public final class ImageDevice: SectorDevice {
         try handle.synchronize()
     }
     public func close() { try? handle.close() }
+}
+
+extension SectorDevice {
+    /// Samples the places where file systems and partition tables begin, and a few further on.
+    /// `read` returns nil for a sector that nothing was ever written to. Any error means that there
+    /// is something on the medium, even if this isn't the way to read it (an audio track, say).
+    func looksEmpty(_ read: (UInt32) throws -> [UInt8]?) -> Bool {
+        let places = Array(0 ..< 32) + [256, 512, 1024, 4096, 16384, 65536].filter { $0 < sectorCount }
+        return sectorCount > 512 && places.allSatisfy { at in
+            do { return try read(at)?.allSatisfy { $0 == 0 } ?? true } catch { return false }
+        }
+    }
 }
 
 // MARK: - Packet cache

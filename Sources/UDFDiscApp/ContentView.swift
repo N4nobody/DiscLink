@@ -50,6 +50,13 @@ struct ContentView: View {
             Button(L("新建", "Create")) { model.makeFolder(named: model.newFolderName) }
             Button(L("取消", "Cancel"), role: .cancel) {}
         }
+        .alert(L("格式化空白盘", "Format the Blank Disc"), isPresented: $model.askingDiscName) {
+            TextField(L("光盘名字", "Disc name"), text: $model.newDiscName)
+            Button(L("格式化", "Format")) { Task { await model.formatDisc(named: model.newDiscName) } }
+            Button(L("取消", "Cancel"), role: .cancel) {}
+        } message: {
+            Text(formatNotice)
+        }
         .confirmationDialog(deleteTitle, isPresented: $model.confirmingDelete) {
             Button(L("删除", "Delete"), role: .destructive) { model.delete(model.selectedEntries) }
         } message: {
@@ -73,6 +80,14 @@ struct ContentView: View {
                  : L("请先把光盘上的文件导出备份。修复会按规范重写当前目录信息，保持原有文件内容不变。",
                      "Export and back up the files on this disc first. Repair rewrites the current folder's entries to match the standard while keeping all file contents unchanged."))
         }
+    }
+
+    private var formatNotice: String {
+        let ask = L("给光盘起个名字。", "Give the disc a name.")
+        guard let disc = model.blankDisc, model.currentDrive != nil else { return ask }
+        let cost = !disc.isRewritable ? L("\(disc.profile) 只能格式化一次，开始后不能反悔；中途断开光驱，这张盘就报废了。", "A \(disc.profile) can be formatted only once, and there's no going back. If the drive is disconnected midway, the disc is ruined.")
+            : disc.needsLongFormat ? L("可能要十几分钟到一小时，开始后不能中途停止。", "It can take from a quarter of an hour to an hour and can't be stopped once it has begun.") : nil
+        return [ask, cost, L("这个功能还没有在很多光驱上测试过，请先用不重要的盘试。", "This hasn't been tested with many drives yet, so try it with a disc you can spare first.")].compactMap { $0 }.joined(separator: L("", " "))
     }
 
     private var deleteTitle: String {

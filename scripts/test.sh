@@ -32,8 +32,31 @@ same()   { cmp -s "$1" "$2"; }
 
 echo "== 编译"
 (cd "$ROOT" && swift build)
-echo "== 单元测试"
-if (cd "$ROOT" && swift run -q udfkit-tests) | sed 's/^/  /'; then ok "单元测试全部通过"; else bad "单元测试有失败"; fi
+
+# Groups of tests that don't depend on each other run at the same time, each in a folder and
+# subshell of its own. Their output is shown in order afterwards.
+groups=()
+group() {  # name, commands...
+    local name=$1; shift
+    groups+=("$name")
+    mkdir -p "$name"
+    ln -sfn ../src "$name/src"
+    rm -f "$name/result"
+    (cd "$name"; pass=0; failn=0; "$@"; echo "$pass $failn" > result) > "$name/log" 2>&1 &
+}
+finish_groups() {
+    wait
+    local g p f
+    for g in "${groups[@]}"; do
+        cat "$g/log"
+        if read -r p f < "$g/result" 2>/dev/null; then pass=$((pass + p)); failn=$((failn + f)); else bad "“$g”组中途退出"; fi
+    done
+}
+
+unit_tests() {
+    echo "== 单元测试"
+    if (cd "$ROOT" && .build/debug/udfkit-tests) | sed 's/^/  /'; then ok "单元测试全部通过"; else bad "单元测试有失败"; fi
+}
 
 # Test data: tiny (stored inside the file entry), medium, large, Chinese names, a folder of 122 files.
 mkdir -p "src/资料/子文件夹"
@@ -137,16 +160,32 @@ rewritable_suite() {  # image, packet size
     check_fs "$img"
 }
 
-format_image plain 200 -r 2.01 -v PLAIN >/dev/null;                       rewritable_suite plain.img 16
-format_image spar16 200 -r 2.01 -m blk -d -p 16 -t ow -v SPAR16 >/dev/null; rewritable_suite spar16.img 16
-format_image spar32 200 -r 2.01 -m blk -d -p 32 -t ow -v SPAR32 >/dev/null; rewritable_suite spar32.img 32
-format_image r150 200 -r 1.50 -m blk -d -p 32 -t ow -v R150 >/dev/null;     rewritable_suite r150.img 32
+# The same on discs we formatted ourselves.
+format_own() {  # name, size MB, options...
+    local name=$1 mb=$2; shift 2
+    rm -f "$name.img"
+    echo "== ${name}.img（自己格式化）"
+    t "格式化" "$B" format "$name.img" "空白盘 $name" --size "$mb" "$@"
+    if "$B" info "$name.img" | grep -q "卷名：空白盘 $name"; then ok "卷名正确"; else bad "卷名不对"; fi
+    check_fs "$name.img"
+    t_fail "不覆盖已有的镜像" "$B" format "$name.img" again --size "$mb"
+}
 
-echo "== 可擦写盘空间不足"
-format_image small 4 -r 2.01 -v SMALL >/dev/null
-t_fail "空间不足时报错" "$B" put small.img src/large.bin /large.bin
-check_fs small.img
-t "报错后还能继续写" "$B" put small.img src/tiny.txt /t.txt
+small_disc() {
+    echo "== 可擦写盘空间不足"
+    format_image small 4 -r 2.01 -v SMALL >/dev/null
+    t_fail "空间不足时报错" "$B" put small.img src/large.bin /large.bin
+    check_fs small.img
+    t "报错后还能继续写" "$B" put small.img src/tiny.txt /t.txt
+}
+
+plain_disc()  { format_image plain 200 -r 2.01 -v PLAIN >/dev/null;                         rewritable_suite plain.img 16; }
+spar16_disc() { format_image spar16 200 -r 2.01 -m blk -d -p 16 -t ow -v SPAR16 >/dev/null; rewritable_suite spar16.img 16; }
+spar32_disc() { format_image spar32 200 -r 2.01 -m blk -d -p 32 -t ow -v SPAR32 >/dev/null; rewritable_suite spar32.img 32; }
+r150_disc()   { format_image r150 200 -r 1.50 -m blk -d -p 32 -t ow -v R150 >/dev/null;     rewritable_suite r150.img 32; }
+ownplain_disc() { format_own ownplain 200;                   rewritable_suite ownplain.img 16; }
+own16_disc()    { format_own own16 200 --packet 16 --strict; rewritable_suite own16.img 16; }
+own32_disc()    { format_own own32 200 --packet 32 --strict; rewritable_suite own32.img 32; }
 
 # MARK: write-once discs
 
@@ -180,8 +219,10 @@ write_once_suite() {  # image, link blocks (7 after every write on CD-R; 16 afte
     else bad "macOS 无法挂载一次性写入镜像"; fi
 }
 
-format_write_once cdr 80;  write_once_suite cdr.img 7
-format_write_once dvdr 80; write_once_suite dvdr.img 16 16
+cdr_disc()  { format_write_once cdr 80;  write_once_suite cdr.img 7; }
+dvdr_disc() { format_write_once dvdr 80; write_once_suite dvdr.img 16 16; }
+owncdr_disc()  { format_own owncdr 80 --sequential --link 7;              write_once_suite owncdr.img 7; }
+owndvdr_disc() { format_own owndvdr 80 --sequential --link 16 --align 16; write_once_suite owndvdr.img 16 16; }
 
 # MARK: interrupted writes
 
@@ -212,14 +253,26 @@ power_cut_suite() {  # image, link blocks, alignment
     else bad "macOS 无法挂载修复后的盘"; fi
 }
 
-format_write_once cutcd 80;  power_cut_suite cutcd.img 7
-format_write_once cutdvd 80; power_cut_suite cutdvd.img 16 16
+cutcd_disc()  { format_write_once cutcd 80;  power_cut_suite cutcd.img 7; }
+cutdvd_disc() { format_write_once cutdvd 80; power_cut_suite cutdvd.img 16 16; }
 
 # MARK: read-only layouts
 
-echo "== UDF 2.50"
-format_image r250 200 -r 2.50 -v R250 >/dev/null
-if "$B" info r250.img | grep -q "写入：不可用"; then ok "2.50 只读"; else bad "2.50 未拦截写入"; fi
+r250_disc() {
+    echo "== UDF 2.50"
+    format_image r250 200 -r 2.50 -v R250 >/dev/null
+    if "$B" info r250.img | grep -q "写入：不可用"; then ok "2.50 只读"; else bad "2.50 未拦截写入"; fi
+}
+
+# MARK: run
+
+# Two rounds, so that not too many images are mounted at once.
+group unit unit_tests
+for d in plain spar16 spar32 r150 small r250 cdr; do group "$d" "${d}_disc"; done
+finish_groups
+groups=()
+for d in ownplain own16 own32 dvdr owncdr owndvdr cutcd cutdvd; do group "$d" "${d}_disc"; done
+finish_groups
 
 echo
 echo "通过 ${pass}，失败 $failn"

@@ -177,6 +177,7 @@ public final class UDFVolume {
             }
         }
         guard let avdp = anchor else {
+            if let blank = device.blankDisc() { throw BlankDiscError(disc: blank) }
             throw NotUDFError(message: L("这不是 UDF 光盘（找不到锚点描述符）", "This is not a UDF disc (no anchor descriptor found)"))
         }
         tagSerial = Tag.parse(avdp)!.serial

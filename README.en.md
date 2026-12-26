@@ -24,7 +24,8 @@ The app isn't notarized by Apple (it is only signed locally), so macOS blocks it
 | CD-RW, DVD-RW, DVD+RW, DVD-RAM, BD-RE | UDF 2.01, sparable or physical partition | Read & write: add, replace, delete; deleting frees the space |
 | CD-R, DVD-R, DVD+R (not finalized) | UDF 2.01 + VAT (virtual allocation table) | Read & write, append only: replacing writes a new version, deleting only hides the file, space is not freed (same as in Windows) |
 | UDF 2.50/2.60 (metadata partition), UDF 1.50 CD-R, BD-R | — | Read only |
-| Blank or finalized discs | — | Can't be written (format blank discs in Windows first) |
+| Blank discs (except BD-R) | — | Can be formatted the way Windows does with “Like a USB flash drive”, see [Formatting a blank disc](#formatting-a-blank-disc) |
+| Finalized discs | — | Read only |
 | Discs that aren't UDF (ordinary data discs, music CDs…) | — | Left to macOS; use them in the Finder as usual |
 
 On real drives only DVD-R has been tested so far, see [Test status](#test-status). Try an unimportant disc first.
@@ -37,6 +38,16 @@ On real drives only DVD-R has been tested so far, see [Test status](#test-status
 - The menu in the middle (in the toolbar with a disc open, above the title on the start page) shows which drive or image is in use. Click it to switch to another drive, or to open a disc image with “Open Disc Image…”. While no disc is open you can also drop an image into the window (an image path given on the command line takes priority).
 - While the app has a disc open it holds the drive exclusively, so the disc doesn't appear in the Finder. To use it there, choose “Close Disc” (⇧⌘W) or quit the app; macOS then mounts it again.
 - Eject: the Eject button next to the disc, the drive menu, or File › Eject Disc (⌘E). With no disc in the drive, click Open Tray.
+
+#### Formatting a blank disc
+
+Insert a blank disc and the window says “This Disc Is Blank”. Click “Format…”, give the disc a name and confirm. The disc opens as soon as it's ready: add files to it, or go on using it in Windows.
+
+- **Write-once discs** (CD-R, DVD-R, DVD+R): quick, but each disc can be formatted only once, and it is ruined if the drive is disconnected midway.
+- **Rewritable discs** (CD-RW, DVD-RW, DVD+RW, DVD-RAM, BD-RE): the drive has to go over the whole disc first, which can take from a quarter of an hour to an hour and can't be stopped. If it fails you can try again.
+- Discs that already hold something don't get the Format button. To wipe a used rewritable disc, use `format --erase` on the command line.
+
+So far this has only been tested with disc images and simulated drives, see [Test status](#test-status).
 
 **Browsing and previewing**
 
@@ -88,11 +99,12 @@ Files from the unfinished write can't be recovered; add them again after the rep
 
 ## Test status
 
-- ✅ All 61 unit tests pass; the full test script passes 143 checks (counting the entire unit suite as one check). End-to-end tests use images simulating packet writing with 16- and 32-block packets, and write-once discs including the 7 link blocks a CD-R drive leaves after every write; results are cross-checked with macOS's own UDF driver
+- ✅ All 75 unit tests pass; the full test script passes 261 checks (counting the entire unit suite as one check). End-to-end tests use images simulating packet writing with 16- and 32-block packets, and write-once discs including the 7 link blocks a CD-R drive leaves after every write; results are cross-checked with macOS's own UDF driver
 - ✅ Interrupted writes (disc images): a small write was stopped at every single sector, and the disc always opened in the state before or after it. The earlier files were also recovered after stopping large files half way, with unreadable areas at the end of the disc, and when the repair itself was interrupted; repaired discs can be written again and mount in macOS
+- ✅ Formatting blank discs (disc images and simulated drives): seven kinds of blank disc went through the whole process of being recognized, formatted, written and opened again. macOS's own UDF driver mounts the formatted images, and what it writes to the rewritable ones reads back correctly in DiscLink
 - ✅ Tested on real hardware (2026-10-19, LG GP78N external burner + a DVD-R formatted in Windows): reading, appending files and folders and deleting all work; a disc written on the Mac shows up correctly in Windows and Windows can keep adding to it, and the Mac reads and writes it again afterwards
 - A larger directory written by an older version was found on 2026-11-16 to violate UDF directory addressing and tag-boundary requirements; Win7 prompted to format that disc. The current fix passes image regressions, an offline repair of the actual directory metadata, and readback checks after repairing that DVD-R. The repaired disc passed the Win7 reading test the same day with the same LG GP78N drive
-- ⚠️ Not yet tested on real hardware: CD-RW / DVD±RW / BD-RE (packet writing), CD-R, DVD+R. Cancelling a write, handing non-UDF discs back to macOS and repairing interrupted discs have only been tested with disc images and simulated drives
+- ⚠️ Not yet tested on real hardware: formatting blank discs, CD-RW / DVD±RW / BD-RE (packet writing), CD-R, DVD+R. Cancelling a write, handing non-UDF discs back to macOS and repairing interrupted discs have only been tested with disc images and simulated drives
 
 ### Problems found and fixed on real hardware
 
@@ -113,6 +125,13 @@ Nothing on a write-once disc can be changed, so every operation appends: first t
 .build/debug/udfdisc put drive:1 ~/Desktop/file.pdf /file.pdf
 .build/debug/udfdisc check drive:1
 .build/debug/udfdisc eject drive:1
+```
+
+Format a blank disc the way Windows does with “Like a USB flash drive” (drives need `--yes` as confirmation; `--erase` wipes a used rewritable disc). If the target is an image that doesn't exist yet, it is created with `--size` megabytes:
+
+```bash
+.build/debug/udfdisc format drive:1 Photos --yes
+.build/debug/udfdisc format ~/Desktop/test.iso Test --size 700
 ```
 
 If a disc no longer opens because its last write was interrupted, add `--recover` to search for the earlier files (read only), or repair it with `repair`:
@@ -170,6 +189,8 @@ The unit tests are a plain executable because XCTest and Swift Testing need a fu
 |---|---|
 | `Sources/CMMC/` | Optical drive access in C: sends SCSI/MMC commands through IOKit |
 | `UDFKit/OpticalDrive.swift` | The drive: detects the disc type, sets write parameters, writes by packet or by appending |
+| `UDFKit/OpticalDrive+Format.swift` | Recognizing blank discs and having the drive format rewritable ones |
+| `UDFKit/DiscFormat.swift` | Writing the initial UDF structures Windows uses to a blank disc |
 | `UDFKit/SectorDevice.swift` | Sector devices (the interface shared by images and drives) and the packet-writing cache |
 | `UDFKit/Bytes.swift`, `Descriptors.swift` | Byte access, CRC, descriptor tags, file name encoding, timestamps |
 | `UDFKit/Structures.swift`, `SpaceBitmap.swift` | File entries, folder entries, the space bitmap |
@@ -195,7 +216,7 @@ The unit tests are a plain executable because XCTest and Swift Testing need a fu
 ## Before using a real drive
 
 1. Use an **unimportant test disc** first (a CD-R/DVD-R that goes wrong can only be thrown away).
-2. Format it in Windows as “Like a USB flash drive” and put a few files on it.
+2. Format it in Windows as “Like a USB flash drive” and put a few files on it. DiscLink can format a blank disc too, but that hasn't been tested on real hardware yet.
 3. On the Mac, run `info`, `ls` and `check` to make sure it reads correctly, then try `put`.
 4. Take the disc back to Windows and make sure everything opens.
 
