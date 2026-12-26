@@ -1,225 +1,153 @@
+<div align="center">
+
+<img src="docs/images/icon.webp" width="132" alt="光盘通的图标：一张银色光盘，右下角是蓝色双向箭头">
+
 # 光盘通 DiscLink
 
-中文 | [English](README.en.md)
+**在 Mac 上，像用 U 盘一样读写 Windows 光盘**
 
-在 Mac 上读写 Windows“类似于 USB 闪存驱动器”（Live File System，也就是 UDF）格式的光盘。
+Windows 用“类似于 USB 闪存驱动器”格式化的光盘，在 Mac 上也能直接拖文件进去。<br>拿回 Windows，照样能读，还能接着写。
 
-macOS 能读这种光盘，但不能写。光盘通直接和光驱通信，所以在 Mac 上也能往盘里添加、删除、替换文件，同一张盘还能继续在 Windows 上用。
+<a href="https://github.com/N4nobody/DiscLink/releases/latest"><img src="https://img.shields.io/github/v/release/N4nobody/DiscLink?label=%E6%9C%80%E6%96%B0%E7%89%88&color=0A84FF" alt="最新版"></a> <a href="https://github.com/N4nobody/DiscLink/releases"><img src="https://img.shields.io/github/downloads/N4nobody/DiscLink/total?label=%E4%B8%8B%E8%BD%BD&color=5E5CE6" alt="下载"></a> <img src="https://img.shields.io/badge/macOS-14_%E6%88%96%E6%9B%B4%E6%96%B0-555" alt="macOS 14 或更新"> <img src="https://img.shields.io/badge/%E8%8A%AF%E7%89%87-Apple_%E8%8A%AF%E7%89%87-555" alt="Apple 芯片"> <a href="LICENSE"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-MIT-34C759" alt="MIT"></a>
 
-![光盘通的主窗口](docs/app-zh.png)
+### [⬇︎ 下载最新版](https://github.com/N4nobody/DiscLink/releases/latest)
 
-## 下载
+[使用说明](docs/guide.md) · [支持哪些光盘](#支持哪些光盘) · [常见问题](#常见问题) · [English](README.en.md)
 
-在 [GitHub Releases](https://github.com/N4nobody/DiscLink/releases/latest) 下载 `DiscLink.zip`，解压后把 `DiscLink.app` 拖进“应用程序”文件夹。当前下载包适用于 Apple 芯片的 Mac，需要 macOS 14 或更新。
+<br>
 
-App 没有经过 Apple 公证（只做了本机签名），第一次打开会被 macOS 拦下：
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/demo-zh-dark.webp"><img src="docs/images/demo-zh-light.webp" width="100%" alt="演示：放入空白光盘，格式化，再把文件拖进去写入"></picture>
 
-- **macOS 15 或更新**：先双击打开一次，在提示里点“完成”；再到“系统设置 › 隐私与安全性”，拉到下面找到 DiscLink，点“仍要打开”。
-- **macOS 14**：在 App 上点右键选“打开”，再在对话框里点“打开”。
+<sub>放入空白盘 → 格式化 → 拖入文件。画面用模拟光驱录制，写入过程加快了。</sub>
+
+</div>
+
+## 为什么需要它
+
+在 Windows 上往空白光盘放文件时，选“类似于 USB 闪存驱动器”，这张盘就能随时增删文件，用起来和 U 盘差不多。可是拿到 Mac 上，访达**只能看，不能改**。
+
+光盘通直接和光驱通信，把缺的这一半补上：
+
+| | 访达 | 光盘通 |
+|---|:---:|:---:|
+| 打开、预览、拷出文件 | ✅ | ✅ |
+| 添加、替换、删除文件 | — | ✅ |
+| 把空白盘格式化成这种格式 | — | ✅ |
+| 写入中断后，找回之前的文件 | — | ✅ |
+
+## 能做什么
+
+<table>
+<tr>
+<td width="50%" valign="top">
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/home-zh-dark.webp"><img src="docs/images/home-zh-light.webp" width="100%" alt="打开的光盘：上方是光盘、剩余空间和按钮，下方是文件列表"></picture>
+<h4>放进光盘就打开</h4>
+外圈显示用了多少空间。按空格直接预览文件，拖到访达就是拷出，也可以排序、查找、新建文件夹。
+</td>
+<td width="50%" valign="top">
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/write-zh-dark.webp"><img src="docs/images/write-zh-light.webp" width="100%" alt="正在写入 8 项，显示进度、大小和剩余时间"></picture>
+<h4>拖进去就写入</h4>
+显示进度和剩余时间，写完自动读回校验。遇到同名文件可以替换、保留两者或跳过，中途也能取消。
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/blank-zh-dark.webp"><img src="docs/images/blank-zh-light.webp" width="100%" alt="这是一张空白盘，下方是格式化按钮"></picture>
+<h4>空白盘也能直接用</h4>
+点“格式化”，起个名字就行，不用先找一台 Windows 电脑。做出来的盘 Windows 能正常读写。
+</td>
+<td width="50%" valign="top">
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/recover-zh-dark.webp"><img src="docs/images/recover-zh-light.webp" width="100%" alt="上次写入没有完成，可以查找之前的文件"></picture>
+<h4>写到一半断电，文件还能找回</h4>
+一次性写入盘写入中断后可能打不开。光盘通能往回找到之前的文件，导出或修复光盘。
+</td>
+</tr>
+</table>
+
+还有：光盘检查、中英文界面、浅色和深色外观、macOS 26 的液态玻璃，以及一个[命令行工具](docs/cli.md)。程序不联网，也不收集任何数据。
+
+## 下载和安装
+
+需要 **Apple 芯片**的 Mac、**macOS 14 或更新版本**，以及一台能刻录的光驱。
+
+1. 在 [Releases](https://github.com/N4nobody/DiscLink/releases/latest) 下载 `DiscLink.zip`，解压后把 `DiscLink.app` 拖进“应用程序”文件夹。
+2. 第一次打开会被 macOS 拦下，因为程序没有经过 Apple 公证（只做了本机签名）：
+   - **macOS 15 或更新**：先双击打开一次，在提示里点“完成”；再到“系统设置 › 隐私与安全性”，拉到下面找到 DiscLink，点“仍要打开”。
+   - **macOS 14**：在程序上点右键选“打开”，再在对话框里点“打开”。
+3. 插上光驱，放进光盘。
+
+想自己编译，看[开发与测试](docs/development.md#编译)。
 
 ## 支持哪些光盘
 
-| 盘型 | Windows 里的格式 | 光盘通 |
-|---|---|---|
-| CD-RW、DVD-RW、DVD+RW、DVD-RAM、BD-RE | UDF 2.01 可备用分区 / 物理分区 | 读写：新增、覆盖、删除，删除后空间可回收 |
-| CD-R、DVD-R、DVD+R（未封盘） | UDF 2.01 + VAT（虚拟分配表） | 读写：只能在末尾追加；覆盖是写一份新版本，删除只是从目录里去掉，空间不回收（Windows 也是这样） |
-| UDF 2.50/2.60（元数据分区）、UDF 1.50 的 CD-R、BD-R | — | 只读 |
-| 空白盘（BD-R 除外） | — | 可以格式化成 Windows“类似于 USB 闪存驱动器”的格式，见[格式化空白盘](#格式化空白盘) |
-| 已封盘的盘 | — | 只读 |
-| 不是 UDF 的盘（普通数据盘、音乐 CD 等） | — | 不处理，交还给 macOS，在访达里照常使用 |
+| 光盘 | 读 | 写 | 格式化空白盘 | 真盘测试 |
+|---|:---:|:---:|:---:|---|
+| **DVD-R** | ✅ | ✅ | ✅ | ✅ 已和 Windows 来回读写 |
+| CD-R、DVD+R | ✅ | ✅ | ✅ | ⚠️ 还没有，只用镜像和模拟光驱测过 |
+| CD-RW、DVD-RW、DVD+RW、BD-RE | ✅ | ✅ | ✅ | ⚠️ 还没有，只用镜像和模拟光驱测过 |
+| DVD-RAM | ✅ | ✅ | ✅ | ⚠️ 还没有，格式化也没有模拟测试过 |
+| BD-R、UDF 1.50 的 CD-R、UDF 2.50/2.60 | ✅ | — | — | ⚠️ 还没有 |
+| 已封盘的盘 | ✅ | — | — | 只能读，不能再写 |
+| 普通数据盘、音乐 CD、影碟 | — | — | — | 不处理，交还给访达照常使用 |
 
-真光驱上目前只测过 DVD-R，详见[测试情况](#测试情况)。第一次用请先拿不重要的盘试。
+> [!IMPORTANT]
+> 目前只在两台光驱上用 DVD-R 测过。第一次使用请先拿不重要的盘试，重要的文件留好备份。
 
-## App 用法
+**一次性写入盘**（CD-R、DVD-R、DVD+R）只能往后追加：替换是写一份新版本，删除只是不再显示，空间都不会回来，在 Windows 上也是这样。**可擦写盘**删除后空间可以再用。
 
-**打开和关闭**
+## 常见问题
 
-- 光驱里有盘时会自动载入：启动程序时已经有盘，或者程序开着时放进盘，都不用动手。用“关闭光盘”关掉后不会再自动打开，换一张盘（或弹出再放回）才会。
-- 中间的菜单（打开光盘后在窗口顶部，没打开时在首页标题上方）显示正在用哪个光驱或镜像，点开可以换一个光驱，或者“打开镜像…”打开一个镜像文件；没有打开光盘时，也可以把镜像文件直接拖进窗口（从命令行带镜像路径启动时，以镜像为准）。
-- 程序开着光盘时会独占光驱，光盘不会出现在访达里。想在访达里用这张盘，就“关闭光盘”（⇧⌘W）或退出程序，macOS 会重新挂载它。
-- 推出光盘：光盘旁的“推出”按钮、中间的光驱菜单或“文件 › 推出光盘”（⌘E）。光驱里没盘时，点“打开托盘”。
+<details>
+<summary><b>程序开着时，为什么访达里看不到这张盘？</b></summary>
+<br>
 
-#### 格式化空白盘
+要写入就必须独占光驱，所以 macOS 会暂时把它让出来。选“文件 › 关闭光盘”（⇧⌘W）或退出程序，几秒后光盘就会回到访达。
 
-放进空白盘，窗口里会显示“这是一张空白盘”。点“格式化…”，给光盘起个名字，确认后就开始，完成后直接打开，可以往里放文件，也可以拿到 Windows 上继续用。
+</details>
 
-- **一次性写入盘**（CD-R、DVD-R、DVD+R）：很快，但每张盘只能格式化一次，中途断开光驱这张盘就报废了。
-- **可擦写盘**（CD-RW、DVD-RW、DVD+RW、DVD-RAM、BD-RE）：光驱要先处理整张盘，可能要十几分钟到一小时，不能中途停止。失败了可以重来。
-- 已经有内容的盘不会出现格式化按钮。要把用过的可擦写盘清空重来，用命令行的 `format --erase`。
+<details>
+<summary><b>写入时断电或拔了线怎么办？</b></summary>
+<br>
 
-目前真盘只测过 DVD-R，其他盘型只在镜像和模拟的光驱上测过，见[测试情况](#测试情况)。
+重新放入光盘。能直接打开就没事；打不开时，点“查找之前的文件”，先把重要的文件导出，再点“修复光盘”。没写完的那批文件需要重新添加。详见[写入中断的盘](docs/guide.md#写入中断的盘)。
 
-**浏览和预览**
+修复功能只用镜像和模拟光驱测过，还没有在真正断过电的光盘上试过。
 
-- 上方是这张盘：外圈蓝色的部分是已用的容量（快满时变橙色），旁边是名称、盘的类型和剩余空间，不能写时会写明原因；把鼠标停在盘的类型上，可以看这类盘能做什么。进入文件夹或往下滚动时，这部分会缩成一条，把地方让给文件；点小光盘回到最上层。
-- 双击文件夹进入，上方的路径可以点回上级。双击文件，或选中后按空格，就能直接预览，不用先导出。预览用的是临时的只读副本，退出程序时删除，在里面改动不会写回光盘。
-- 排序：点列标题（名称、种类、大小、修改日期），再点一次切换升序 / 降序。文件夹始终在前，名称按自然顺序（“文件2”在“文件10”前），排序方式会被记住。
-- 查找：在右上角输入（⌘F），只显示当前文件夹里名称包含这些字的项目，不会查找子文件夹。
-- 底部显示项目数；选中文件后，这里会出现“预览”“导出”“删除”。
+</details>
 
-**拷到光盘**
+<details>
+<summary><b>格式化要多久？</b></summary>
+<br>
 
-- 从访达把文件或文件夹拖进窗口，就会拷贝到当前目录；也可以用“添加文件”。写入前会先算好整批需要的空间，写完自动读回校验。
-- 遇到同名文件时，可以替换、保留两者或跳过，“保留两者”会预览新名称，例如“报告 2.docx”。同名文件夹可以合并，内部的重名文件单独处理，也可以把选择用于本批后续同类重名。
-- 写入时光盘会转动，外圈显示进度，旁边写着已写多少、大约还要多久。写完之前不能关闭窗口或退出程序。
-- 写入时可以取消：正在写的那一项不会出现在盘上，之前已经写完的会保留。一次性写入盘上已经刻录的部分收不回来，会占用一些空间。
-- 写入时不要断电或拔线，想停下来请用“取消”。万一真的中断了，见下面的[写入中断的盘](#写入中断的盘)。
-- 如果提示“已停止继续写入”，请关闭并重新打开光盘，检查刚才添加的文件，不要直接重复添加。
+DVD-R 实测半分多钟。可擦写盘要由光驱先处理整张盘，可能要十几分钟到一小时，中途不能停。
 
-**拷到 Mac**
+</details>
 
-- 把文件或文件夹从列表拖到访达窗口或桌面，或者用“导出”。可以一次选多个。拖出时底部显示进度，可以随时停止。
-- 全部读取成功后文件才会出现在目标位置，中途读错或取消都不会留下半个文件，也不会损坏本地已有的文件。
+<details>
+<summary><b>用过的可擦写盘，能清空重来吗？</b></summary>
+<br>
 
-**检查和修复**
+可以用命令行：`udfdisc format --erase`，见[命令行工具](docs/cli.md)。为了避免误删，程序界面里只对空白盘显示“格式化”。
 
-- “更多 › 检查光盘”核对整张盘的目录和空间记录。
-- “更多 › 修复当前目录兼容性…”重写旧版（0.1.1 及更早）写入的不规范目录，文件内容不变。先导出备份再修复；只处理当前目录，剩余空间不足时会在写入前停止。
-- 已知现象：一次实盘修复后的首次刷新提示过“文件条目损坏”，但独立回读、重新打开后的检查及 Win7 读取均通过，原因尚未确定。遇到时先退出并重新打开光盘、运行“检查光盘”，不要仅凭该提示重复修复。
+</details>
 
-#### 写入中断的盘
+<details>
+<summary><b>没有光驱，能先试试吗？</b></summary>
+<br>
 
-写入时断电、拔线或程序意外退出，一次性写入盘（CD-R、DVD-R、DVD+R）的文件目录就没有写完，这张盘可能打不开。之前写好的文件一般还在，可以分两步找回来：
+可以。把 UDF 格式的光盘镜像（ISO）拖进窗口，操作和真光盘一样；也能用命令行新建一个镜像。
 
-1. **查找之前的文件**：从光盘末尾往回找最近一份完整的目录，然后显示当时的文件，可以预览和导出。这一步只读取光盘，不会改动它。中断前写入的数据越多，查找越久，可以随时取消。如果中断的写入很小，打开光盘时会直接找到，不用这一步。
-2. **修复光盘**：在光盘末尾重新写一份目录，之后这张盘可以正常打开、继续添加。只占很少的空间，不改动已有的文件。建议先把重要的文件导出到 Mac。
+</details>
 
-没写完的那批文件找不回来，修复后需要重新添加。如果光驱报告这张盘不能再写，就只能导出，不能修复。这个功能还没有在真正断过电的光盘上试过，见[测试情况](#测试情况)。
+## 文档
 
-**快捷键**
+- [使用说明](docs/guide.md)：所有功能、快捷键、写入中断后怎么处理
+- [命令行工具](docs/cli.md)：`udfdisc` 的用法和示例
+- [开发与测试](docs/development.md)：测试情况、编译、写入原理、代码结构
 
-| 操作 | 按键 | 操作 | 按键 |
-|---|---|---|---|
-| 预览 | 空格 或 ⌘Y | 添加文件 | ⇧⌘A |
-| 打开 | 回车 或 ⌘↓ | 新建文件夹 | ⇧⌘N |
-| 上一级 | ⌘↑ | 导出 | ⇧⌘E |
-| 按名称定位 | 直接输入开头几个字 | 删除 | ⌘⌫ |
-| 刷新 | ⌘R | 推出光盘 | ⌘E |
-| 查找 | ⌘F | 关闭光盘 | ⇧⌘W |
+## 反馈
 
-## 测试情况
-
-- ✅ 76 项单元测试全部通过；完整测试脚本通过 261 项检查（其中整套单元测试计为 1 项）。端到端测试用镜像文件模拟包写入，每包 16/32 块，以及一次性写入盘，含 CD-R 每次写入后的 7 个链接块；结果用 macOS 自带的 UDF 驱动交叉验证
-- ✅ 写入中断（镜像）：把一次小写入停在每一个扇区，打开后都只会是写入前或写入后的状态；大文件写到一半中断、盘尾有读不出的区域、修复时又中断，都能找回之前的文件，修复后可以继续写入，macOS 也能正常挂载
-- ✅ 格式化空白盘（镜像和模拟光驱）：七种空白盘都走完了识别、格式化、写入、重新打开的整个流程；用镜像做出来的盘，macOS 自带的 UDF 驱动都能挂载，可擦写的还能由 macOS 写入，再由光盘通读回
-- ✅ 格式化真盘（2026-12-26，ASUS SDRW-08V1M-U + 空白 DVD-R）：格式化用了半分多钟，随后写入 44 个文件（含中文名和子文件夹），一致性检查通过，macOS 自带驱动能挂载，读回的内容与原文件完全一致；拿到 Windows 上能正常读写，Windows 写入 1 GB 文件并在弹出时封段后，Mac 仍能接着追加，原有文件不变
-- ✅ 真机测试（2026-10-19，LG GP78N 外置刻录机 + Windows 格式化的 DVD-R）：读取、追加文件和文件夹、删除都成功；Mac 写过的盘拿到 Windows 上能正常显示并继续追加，Windows 追加后再拿回 Mac 也能正常读写
-- 2026-11-16 发现旧版追加较大目录后，Win7 可能提示格式化：目录地址和目录项标签边界不符合 UDF 要求。当前修正已通过镜像回归、真实目录元数据的离线修复及该 DVD-R 写后回读检查；同日确认，使用同一台 LG GP78N 接回 Win7，读取测试通过
-- ⚠️ 还没在真机上测过：DVD-R 以外的空白盘格式化；CD-RW / DVD±RW / BD-RE（包写入）、CD-R、DVD+R；“取消写入”“非 UDF 光盘交还 macOS”和“修复写入中断的光盘”只在镜像和模拟的光驱上测过
-
-### 真机测试中修过的问题
-
-- 一次性写入盘上，光驱的“已刻录容量”在追加后不更新：改用轨道信息里的“最后刻录地址”找最新的 VAT。
-- 读到未刻录的空隙时光驱会长时间重试：找 VAT 时逐个扇区读、限制失败次数；缓存读整组失败时改读单个扇区。
-- Windows 只在 16 扇区一组（DVD 的 ECC 块）的最后一个扇区找 VAT：写 VAT 前先补空白扇区对齐。之前没对齐的盘可以用 `udfdisc fix-vat drive:1` 修复。
-
-### 一次性写入盘是怎么写的
-
-光盘上的东西不能改，所以每次操作：先把新文件的数据接在末尾写入，再把改过的目录、文件条目写在后面，最后写一张新的 VAT（“虚拟块号 → 实际位置”的映射表）。读盘时总是找最后一张 VAT，所以旧版本自然被新版本取代。中途出错或取消时会把原来的 VAT 再写一遍，光盘回到操作前的状态，只是浪费了一点空间。
-
-## 命令行用法
-
-```bash
-.build/debug/udfdisc drives
-.build/debug/udfdisc info drive:1
-.build/debug/udfdisc ls drive:1 /
-.build/debug/udfdisc put drive:1 ~/Desktop/文件.pdf /文件.pdf
-.build/debug/udfdisc check drive:1
-.build/debug/udfdisc eject drive:1
-```
-
-把空白盘格式化成 Windows“类似于 USB 闪存驱动器”的格式（光驱要加 `--yes` 确认；`--erase` 会清空用过的可擦写盘）；目标是还不存在的镜像时会新建它，`--size` 是容量（MB）：
-
-```bash
-.build/debug/udfdisc format drive:1 照片备份 --yes
-.build/debug/udfdisc format ~/Desktop/测试.iso 测试 --size 700
-```
-
-上次写入中断、打不开的盘，加 `--recover` 往回查找之前的文件（只读），或者用 `repair` 修复：
-
-```bash
-.build/debug/udfdisc ls --recover drive:1 /
-.build/debug/udfdisc get --recover drive:1 /文件.pdf ~/Desktop/文件.pdf
-.build/debug/udfdisc repair drive:1
-```
-
-目标也可以是镜像文件路径。打开光驱时会先卸载光盘，并独占光驱。
-一次性写入盘的镜像要加 `--sequential`（只能在末尾追加），`--link 7` 模拟 CD-R 的链接块。
-
-## 编译
-
-图形界面 App（生成 `build/DiscLink.app`，中文系统的访达里显示为“光盘通”，双击即可打开）：
-
-```bash
-scripts/build_app.sh
-```
-
-要用这个脚本打包，不要直接 `swift run UDFDiscApp`：只装命令行工具时，SwiftPM 会把 SDK 版本记成最低系统版本（14.0），macOS 就会按老程序的兼容模式显示，窗口外框不是液态玻璃。脚本在链接时写入了真实的 SDK 版本。
-
-如果装了 Xcode 但还没同意它的许可协议，脚本会自动改用命令行工具（Command Line Tools）编译。
-
-只编译命令行工具：
-
-```bash
-swift build
-```
-
-## 图标
-
-蓝底上一张完整的银色光盘，右下角压着一个液态玻璃互通徽章（透明玻璃环 + 蓝色圆 + 双向箭头）。用 Icon Composer 格式分层制作（`Resources/AppIcon.icon`），玻璃环完全透明并开启折射，会让下面的光盘边缘和刻纹发生弯曲（做法参考“地图”App 的图标）。macOS 26 起由系统渲染，并适配浅色、深色、着色、透明几种图标风格；macOS 14–15 用 actool 同时生成的普通图标。没装 Xcode 时，打包脚本退回用整张图（`Resources/AppIcon-1024.png`）。
-
-## 中英文
-
-- 中文系统显示“光盘通”，其他语言的系统显示英文名 DiscLink，界面、错误提示和命令行输出也跟着切换。
-- 所有面向用户的文字都写成 `L("中文", "English")`（`UDFKit/Localization.swift`），两种语言放在一起，不需要 Xcode 的字符串目录。
-- App 跟随 macOS 为它选定的语言（`en.lproj`、`zh-Hans.lproj`），所以和系统自带的菜单保持一致；命令行工具跟随用户的语言设置。
-- 想临时切换：App 用 `open build/DiscLink.app --args -AppleLanguages "(en)"`；命令行用 `UDFDISC_LANG=en` 或 `UDFDISC_LANG=zh`。端到端测试固定用中文运行。
-
-## 测试
-
-```bash
-scripts/test.sh
-```
-
-先跑单元测试（`swift run udfkit-tests`），再做端到端测试。临时文件放在系统临时文件夹，跑完自动删除；想保留就传一个文件夹路径：`scripts/test.sh ~/udf-test`。
-单元测试做成了普通的可执行程序，因为 XCTest 和 Swift Testing 都需要完整安装 Xcode，只有命令行工具时用不了。
-
-## 代码结构
-
-| 文件 | 内容 |
-|---|---|
-| `Sources/CMMC/` | C 写的光驱接口：通过 IOKit 给光驱发 SCSI/MMC 命令 |
-| `UDFKit/OpticalDrive.swift` | 光驱：识别盘型、设置写入参数、按包或追加写入 |
-| `UDFKit/OpticalDrive+Format.swift` | 识别空白盘，让光驱格式化可擦写盘 |
-| `UDFKit/DiscFormat.swift` | 在空白盘上写出 Windows 用的 UDF 初始结构 |
-| `UDFKit/SectorDevice.swift` | 扇区设备（镜像文件和光驱共用的接口）、包写入缓存 |
-| `UDFKit/Bytes.swift`、`Descriptors.swift` | 字节读写、CRC、描述符标签、文件名编码、时间戳 |
-| `UDFKit/Structures.swift`、`SpaceBitmap.swift` | 文件条目、目录条目、空间位图 |
-| `UDFKit/UDFVolume.swift` | 挂载：识别分区（物理 / 可备用 / 元数据 / VAT）、地址换算 |
-| `UDFKit/UDFVolume+Read.swift` | 读取：目录、文件、路径、导出 |
-| `UDFKit/UDFWrite.swift` | 写入可擦写盘：事务、空间分配、目录改写、删除 |
-| `UDFKit/UDFWrite+VAT.swift` | 写入一次性写入盘：追加数据、写新的 VAT |
-| `UDFKit/Recovery.swift` | 写入中断的盘：往回找最近一份完整的目录、重新写一份 |
-| `UDFKit/Check.swift` | 一致性检查、调试输出 |
-| `UDFKit/Localization.swift` | 中英文文字 |
-| `UDFKit/DiscImportPlanner.swift` | 写入前的计划：重名处理、整批清单 |
-| `UDFKit/SafeExport.swift` | 导出到 Mac：先放暂存目录，全部读完再一次到位 |
-| `UDFKit/UDFVolume+ReadSession.swift` | 追加后读不到新内容时，重新连接光驱并核对 |
-| `UDFKit/AutoOpenPolicy.swift` | 决定何时自动打开光驱里的盘 |
-| `UDFKit/EntrySort.swift` | 文件列表排序 |
-| `Sources/udfdisc/` | 命令行工具 |
-| `Sources/UDFDiscApp/` | 图形界面（SwiftUI）：`DiscHome.swift` 是光盘主页，`DiscStage.swift` 是没有打开光盘时的页面，`DiscArt.swift` 画光盘，`DiscFileTable.swift` 是文件列表，`Glass.swift` 是液态玻璃效果和旧系统的退回样式 |
-| `scripts/build_app.sh` | 打包成 .app（含图标） |
-| `scripts/make_icon.swift`、`Resources/` | 绘制 App 图标：`flat` 画整张图，`layers` 画分层图标的四层：光盘、玻璃环、蓝色圆、箭头（写进 `AppIcon.icon/Assets`）；玻璃和折射参数在 `AppIcon.icon/icon.json` 里 |
-| `Tests/UnitTests/` | 单元测试 |
-| `scripts/test.sh` | 完整测试 |
-
-## 第一次上真光驱前
-
-1. 先用一张**不重要的测试盘**（CD-R/DVD-R 写坏了就只能扔掉）。
-2. 在 Windows 上把它格式化成“类似于 USB 闪存驱动器”，放几个文件；也可以用光盘通格式化空白盘，不过真盘上只测过 DVD-R。
-3. 在 Mac 上依次运行 `info`、`ls`、`check`，确认能读，再试 `put`。
-4. 写完拿回 Windows 确认能正常打开。
+手上有 CD-R、DVD+R 或可擦写盘的话，很欢迎帮忙测试。成功或失败都可以[告诉我](https://github.com/N4nobody/DiscLink/issues)，请写上光驱型号、光盘类型、macOS 版本，以及程序给出的提示。
 
 ## 许可证
 
