@@ -214,20 +214,23 @@ private struct Annulus: Shape {
 
 /// A breath of color behind the disc; the rest of the window is plain.
 ///
-/// In full screen the toolbar is a window of its own with its own background, so color below it
-/// would end in a hard edge. Beside a camera housing the system keeps the top of the screen
-/// black; in dark mode the page grows out of that black instead.
+/// In full screen the toolbar has its own background, so color below it would end in a hard edge.
+/// Where the page shows through and the system keeps the top of the screen black, beside a camera
+/// housing, the page grows out of that black in dark mode.
 struct DiscGlow: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.colorScheme) private var colorScheme
     var tint = Color.accentColor
     var height: CGFloat
-    /// The page reaches the top of the screen in full screen, with no toolbar in between.
+    /// The page is visible through the toolbar in full screen.
     var reachesTop = false
 
     private var colors: [Color] {
-        guard model.isFullScreen else { return [tint.opacity(0.16), tint.opacity(0.05), .clear] }
-        return reachesTop && colorScheme == .dark && model.belowCamera ? [.black, .black.opacity(0.45), .clear] : [.clear]
+        let glow = [tint.opacity(0.16), tint.opacity(0.05), .clear]
+        guard model.isFullScreen else { return glow }
+        guard reachesTop, model.fullScreenBarIsClear else { return [.clear] }
+        guard model.belowCamera else { return glow }
+        return colorScheme == .dark ? [.black, .black.opacity(0.45), .clear] : [.clear]
     }
 
     var body: some View {
