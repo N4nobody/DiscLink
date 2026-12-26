@@ -99,7 +99,7 @@ Files from the unfinished write can't be recovered; add them again after the rep
 
 ## Test status
 
-- ✅ All 75 unit tests pass; the full test script passes 261 checks (counting the entire unit suite as one check). End-to-end tests use images simulating packet writing with 16- and 32-block packets, and write-once discs including the 7 link blocks a CD-R drive leaves after every write; results are cross-checked with macOS's own UDF driver
+- ✅ All 76 unit tests pass; the full test script passes 261 checks (counting the entire unit suite as one check). End-to-end tests use images simulating packet writing with 16- and 32-block packets, and write-once discs including the 7 link blocks a CD-R drive leaves after every write; results are cross-checked with macOS's own UDF driver
 - ✅ Interrupted writes (disc images): a small write was stopped at every single sector, and the disc always opened in the state before or after it. The earlier files were also recovered after stopping large files half way, with unreadable areas at the end of the disc, and when the repair itself was interrupted; repaired discs can be written again and mount in macOS
 - ✅ Formatting blank discs (disc images and simulated drives): seven kinds of blank disc went through the whole process of being recognized, formatted, written and opened again. macOS's own UDF driver mounts the formatted images, and what it writes to the rewritable ones reads back correctly in DiscLink
 - ✅ Tested on real hardware (2026-10-19, LG GP78N external burner + a DVD-R formatted in Windows): reading, appending files and folders and deleting all work; a disc written on the Mac shows up correctly in Windows and Windows can keep adding to it, and the Mac reads and writes it again afterwards

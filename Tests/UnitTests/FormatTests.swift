@@ -22,6 +22,8 @@ final class SimulatedDrive: CommandLink {
     /// The write that fails, counted from 1.
     var failingWrite: Int?
     private var writes = 0
+    /// How often a write is turned down while the laser is being calibrated for a disc.
+    var busyAnswers = 0
     /// Write parameters mode page, as a drive powers up with it.
     private var page: [UInt8] = [5, 0x32, 0x41, 4, 8, 7] + [UInt8](repeating: 0, count: 46)
 
@@ -114,6 +116,7 @@ final class SimulatedDrive: CommandLink {
         case 0x2A:
             let at = c.be32(2), n = UInt32(c.be16(7))
             guard sent.count == Int(n) * 2048 else { throw invalid() }
+            if busyAnswers > 0 { busyAnswers -= 1; throw OpticalDrive.Sense(key: 2, asc: 4, ascq: 8) }
             writes += 1
             if writes == failingWrite { throw OpticalDrive.Sense(key: 3, asc: 0x0C, ascq: 0) }
             if usesPage {
@@ -246,6 +249,14 @@ func runFormatTests() {
         expect(try UDFVolume.open(d).volumeName == "旧盘")
         try DiscFormat.format(d, name: "新盘", erase: true)
         expect(try UDFVolume.open(open(sim)).volumeName == "新盘")
+    }
+
+    test("第一次写入前光驱要校准很久：一直等到它准备好") {
+        let sim = SimulatedDrive(.dvdr)
+        sim.busyAnswers = 1000        // over a minute and a half; a real drive took about 15 seconds
+        let d = try open(sim)
+        try DiscFormat.format(d, name: "A")
+        expect(try UDFVolume.open(d).check().isClean)
     }
 
     test("快速格式化过、大部分还没写过的可擦写盘也算空白盘") {

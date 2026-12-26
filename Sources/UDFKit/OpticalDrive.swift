@@ -223,9 +223,10 @@ public final class OpticalDrive: SectorDevice {
         var attempt = 0
         while true {
             do { return try exec(cdb, in: length, out: data, timeout: timeout) }
-            catch let s as Sense where s.key == 2 && s.asc == 0x04 && attempt < 200 {
+            // The first write to a disc begins with calibrating the laser, which can take a minute (04/07, 04/08: still writing).
+            catch let s as Sense where s.key == 2 && s.asc == 0x04 && attempt < (s.ascq == 7 || s.ascq == 8 ? 3000 : 200) {
                 attempt += 1
-                Thread.sleep(forTimeInterval: 0.1)
+                Thread.sleep(forTimeInterval: min(0.1, pollInterval))
             } catch let s as Sense where s.key == 6 && attempt < 3 {   // unit attention after media change
                 attempt += 1
             }
