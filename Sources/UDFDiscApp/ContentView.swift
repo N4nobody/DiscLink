@@ -17,11 +17,9 @@ struct ContentView: View {
         .toolbarBackground(.hidden, for: .windowToolbar)   // the color behind the disc runs up to the window's edge
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { model.fullScreenChanged($0, true) }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) { model.fullScreenChanged($0, false) }
-        // The toolbar has moved to a window of its own by now; and a window that comes back in
-        // full screen after a restart may have announced it before this view was there.
+        // A window that comes back in full screen after a restart may have announced it before this view was there.
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { model.fullScreenChanged($0) }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { model.fullScreenChanged($0) }
-        .onChange(of: model.info == nil) { model.updateFullScreenBar() }
         .sheet(isPresented: Binding(get: { model.resolvingConflicts }, set: { _ in })) {
             if let conflict = model.importConflict {
                 ImportConflictView(conflict: conflict).environmentObject(model)
@@ -87,25 +85,26 @@ struct ContentView: View {
         return L("修复“\(name)”的目录兼容性？", "Repair Compatibility for Folder \(name)?")
     }
 
+    /// Only in a window. In full screen the controls are part of the page (`PageBar`): there a
+    /// window without a toolbar has the whole screen, and its title bar with the buttons to
+    /// close and to leave full screen comes down with the menu bar. A toolbar would stay as a
+    /// gray bar across the top, and one that is added there loses its items.
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
-        if model.info != nil {
-            ToolbarItem(placement: .navigation) {
-                Button { Task { await model.goUp() } } label: { Label(L("上一级", "Back"), systemImage: "chevron.left") }
-                    .help(L("回到上一级文件夹", "Go to the enclosing folder"))
-                    .disabled(model.pathComponents.isEmpty || model.isWorking)
-            }
+        if !model.isFullScreen {
+            if model.info == nil { placeholder } else { controls }
         }
-        if model.info == nil {
-            placeholder
-        } else {
-            ToolbarItem(placement: .principal) { SourceMenu() }
-            ToolbarItem(placement: .primaryAction) {
-                FilterField(text: $model.filter).frame(width: 170).disabled(model.isWorking)
-            }
-            groupSpacer
-            ToolbarItem(placement: .primaryAction) { MoreMenu() }
+    }
+
+    @ToolbarContentBuilder
+    private var controls: some ToolbarContent {
+        ToolbarItem(placement: .navigation) { BackButton() }
+        ToolbarItem(placement: .principal) { SourceMenu() }
+        ToolbarItem(placement: .primaryAction) {
+            FilterField(text: $model.filter).frame(width: 170).disabled(model.isWorking)
         }
+        groupSpacer
+        ToolbarItem(placement: .primaryAction) { MoreMenu() }
     }
 
     /// The start page has its menu on the page. Without any item the title bar would get lower,
@@ -150,9 +149,46 @@ private struct WindowLock: NSViewRepresentable {
 
 // MARK: - Toolbar
 
+/// The toolbar's controls as part of the page, for full screen.
+struct PageBar: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        ZStack {
+            SourceMenu().menuStyle(.button).glassButton().fixedSize()
+            HStack(spacing: 8) {
+                BackButton().glassButton(.circle)
+                Spacer()
+                FilterField(text: $model.filter, large: true).frame(width: 190).disabled(model.isWorking)
+                MoreMenu().menuStyle(.button).glassButton(.circle).fixedSize()
+            }
+            .labelStyle(RoundIcon())
+        }
+        .controlSize(.large)
+        .padding(.horizontal, 12)
+        .frame(height: 52)
+    }
+}
+
+/// Makes a round button as tall as the capsules next to it.
+private struct RoundIcon: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View { configuration.icon.frame(width: 18, height: 18) }
+}
+
+struct BackButton: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        Button { Task { await model.goUp() } } label: { Label(L("上一级", "Back"), systemImage: "chevron.left") }
+            .help(L("回到上一级文件夹", "Go to the enclosing folder"))
+            .disabled(model.pathComponents.isEmpty || model.isWorking)
+    }
+}
+
 /// Narrows the list down to matching names. `searchable` would take up half the toolbar.
 struct FilterField: NSViewRepresentable {
     @Binding var text: String
+    var large = false
 
     func makeCoordinator() -> Coordinator { Coordinator($text) }
 
@@ -160,6 +196,7 @@ struct FilterField: NSViewRepresentable {
         let field = NSSearchField()
         field.placeholderString = L("在此文件夹中查找", "Find in this folder")
         field.delegate = context.coordinator
+        if large { field.controlSize = .large }
         return field
     }
 
@@ -174,7 +211,8 @@ struct FilterField: NSViewRepresentable {
 
     @MainActor static func focus() {
         func find(_ view: NSView) -> NSSearchField? { (view as? NSSearchField) ?? view.subviews.lazy.compactMap(find).first }
-        guard let window = NSApp.keyWindow, let field = window.toolbar?.items.lazy.compactMap({ $0.view.flatMap(find) }).first else { return }
+        guard let window = NSApp.keyWindow,
+              let field = window.toolbar?.items.lazy.compactMap({ $0.view.flatMap(find) }).first ?? window.contentView.flatMap(find) else { return }
         window.makeFirstResponder(field)
     }
 

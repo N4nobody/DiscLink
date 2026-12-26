@@ -12,6 +12,7 @@ struct DiscHome: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if model.isFullScreen { PageBar() }
             DiscHeader(info: info, compact: compact)
             if let i = info.interruption { InterruptionBanner(interruption: i) }
             FileTable()

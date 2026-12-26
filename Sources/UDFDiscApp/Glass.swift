@@ -45,9 +45,9 @@ extension View {
 
     /// A secondary button next to the prominent one.
     @ViewBuilder
-    func glassButton() -> some View {
+    func glassButton(_ shape: ButtonBorderShape = .capsule) -> some View {
         if #available(macOS 26.0, *) {
-            buttonStyle(.glass).buttonBorderShape(.capsule)
+            buttonStyle(.glass).buttonBorderShape(shape)
         } else {
             buttonStyle(.bordered)
         }

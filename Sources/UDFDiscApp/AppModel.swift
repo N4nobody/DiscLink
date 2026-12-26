@@ -141,8 +141,6 @@ final class AppModel: ObservableObject {
     @Published private(set) var isFullScreen = false
     /// The screen has a camera housing, next to which full-screen windows don't reach.
     private(set) var belowCamera = false
-    /// The page shows through the toolbar in full screen.
-    @Published private(set) var fullScreenBarIsClear = false
     private weak var mainWindow: NSWindow?
     @Published var openError: String?
     /// The disc or image that couldn't be opened isn't UDF, so it's one for the Finder.
@@ -579,23 +577,11 @@ final class AppModel: ObservableObject {
 
     /// The window enters or leaves full screen, or (without a value) should be asked.
     func fullScreenChanged(_ notification: Notification, _ full: Bool? = nil) {
-        guard let window = notification.object as? NSWindow, !(window is NSPanel), window.toolbar != nil else { return }
+        guard let window = notification.object as? NSWindow, window.toolbar != nil || window === mainWindow else { return }
         belowCamera = (window.screen?.safeAreaInsets.top ?? 0) > 0
         let full = full ?? window.styleMask.contains(.fullScreen)
         if full != isFullScreen { isFullScreen = full }
         mainWindow = window
-        updateFullScreenBar()
-    }
-
-    /// In full screen the toolbar gets a gray background, which on the start page is an empty bar
-    /// across the top. Only that background goes: without the toolbar itself, the buttons to
-    /// close the window and to leave full screen wouldn't come down with the menu bar.
-    func updateFullScreenBar() {
-        let clear = isFullScreen && info == nil
-        let titlebar = mainWindow?.standardWindowButton(.closeButton)?.superview?.superview
-        let background = titlebar?.subviews.first { $0.className == "NSTitlebarBackgroundView" }
-        background?.isHidden = clear
-        fullScreenBarIsClear = clear && background != nil
     }
 
     // MARK: Browsing
