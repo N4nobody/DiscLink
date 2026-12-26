@@ -47,7 +47,7 @@ Insert a blank disc and the window says “This Disc Is Blank”. Click “Forma
 - **Rewritable discs** (CD-RW, DVD-RW, DVD+RW, DVD-RAM, BD-RE): the drive has to go over the whole disc first, which can take from a quarter of an hour to an hour and can't be stopped. If it fails you can try again.
 - Discs that already hold something don't get the Format button. To wipe a used rewritable disc, use `format --erase` on the command line.
 
-So far this has only been tested with disc images and simulated drives, see [Test status](#test-status).
+On real hardware this has only been tested with a DVD-R; the other kinds have only been tested with disc images and simulated drives, see [Test status](#test-status).
 
 **Browsing and previewing**
 
@@ -102,9 +102,10 @@ Files from the unfinished write can't be recovered; add them again after the rep
 - ✅ All 76 unit tests pass; the full test script passes 261 checks (counting the entire unit suite as one check). End-to-end tests use images simulating packet writing with 16- and 32-block packets, and write-once discs including the 7 link blocks a CD-R drive leaves after every write; results are cross-checked with macOS's own UDF driver
 - ✅ Interrupted writes (disc images): a small write was stopped at every single sector, and the disc always opened in the state before or after it. The earlier files were also recovered after stopping large files half way, with unreadable areas at the end of the disc, and when the repair itself was interrupted; repaired discs can be written again and mount in macOS
 - ✅ Formatting blank discs (disc images and simulated drives): seven kinds of blank disc went through the whole process of being recognized, formatted, written and opened again. macOS's own UDF driver mounts the formatted images, and what it writes to the rewritable ones reads back correctly in DiscLink
+- ✅ Formatting a real disc (2026-12-26, ASUS SDRW-08V1M-U + a blank DVD-R): formatting took a little over half a minute. 44 files, including Chinese names and subfolders, were then written; the consistency check passes, macOS's own driver mounts the disc and reads back exactly what was written. Not checked in Windows yet
 - ✅ Tested on real hardware (2026-10-19, LG GP78N external burner + a DVD-R formatted in Windows): reading, appending files and folders and deleting all work; a disc written on the Mac shows up correctly in Windows and Windows can keep adding to it, and the Mac reads and writes it again afterwards
 - A larger directory written by an older version was found on 2026-11-16 to violate UDF directory addressing and tag-boundary requirements; Win7 prompted to format that disc. The current fix passes image regressions, an offline repair of the actual directory metadata, and readback checks after repairing that DVD-R. The repaired disc passed the Win7 reading test the same day with the same LG GP78N drive
-- ⚠️ Not yet tested on real hardware: formatting blank discs, CD-RW / DVD±RW / BD-RE (packet writing), CD-R, DVD+R. Cancelling a write, handing non-UDF discs back to macOS and repairing interrupted discs have only been tested with disc images and simulated drives
+- ⚠️ Not yet tested on real hardware: formatting blank discs other than DVD-R, CD-RW / DVD±RW / BD-RE (packet writing), CD-R, DVD+R. Cancelling a write, handing non-UDF discs back to macOS and repairing interrupted discs have only been tested with disc images and simulated drives
 
 ### Problems found and fixed on real hardware
 
@@ -216,7 +217,7 @@ The unit tests are a plain executable because XCTest and Swift Testing need a fu
 ## Before using a real drive
 
 1. Use an **unimportant test disc** first (a CD-R/DVD-R that goes wrong can only be thrown away).
-2. Format it in Windows as “Like a USB flash drive” and put a few files on it. DiscLink can format a blank disc too, but that hasn't been tested on real hardware yet.
+2. Format it in Windows as “Like a USB flash drive” and put a few files on it. DiscLink can format a blank disc too, but on real hardware only DVD-R has been tested.
 3. On the Mac, run `info`, `ls` and `check` to make sure it reads correctly, then try `put`.
 4. Take the disc back to Windows and make sure everything opens.
 
