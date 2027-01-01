@@ -8,7 +8,7 @@
 
 Discs formatted in Windows as “Like a USB flash drive” are read-only on a Mac.<br>With DiscLink you just drop files onto them, and they keep working in Windows.
 
-<a href="https://github.com/N4nobody/DiscLink/releases/latest"><img src="https://img.shields.io/github/v/release/N4nobody/DiscLink?label=release&color=0A84FF" alt="release"></a> <a href="https://github.com/N4nobody/DiscLink/releases"><img src="https://img.shields.io/github/downloads/N4nobody/DiscLink/total?label=downloads&color=5E5CE6" alt="downloads"></a> <img src="https://img.shields.io/badge/macOS-14_or_later-555" alt="macOS 14 or later"> <img src="https://img.shields.io/badge/chip-Apple_silicon-555" alt="Apple silicon"> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-34C759" alt="MIT"></a>
+<a href="https://github.com/N4nobody/DiscLink/releases/latest"><img src="https://img.shields.io/github/v/release/N4nobody/DiscLink?label=release&color=0A84FF" alt="release"></a> <a href="https://github.com/N4nobody/DiscLink/releases"><img src="https://img.shields.io/github/downloads/N4nobody/DiscLink/total?label=downloads&color=5E5CE6" alt="downloads"></a> <img src="https://img.shields.io/badge/macOS-14_or_later-555" alt="macOS 14 or later"> <img src="https://img.shields.io/badge/chip-Apple_silicon-555" alt="Apple silicon"> <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-34C759" alt="GPL-3.0"></a>
 
 ### [⬇︎ Download the latest version](https://github.com/N4nobody/DiscLink/releases/latest)
 
@@ -152,4 +152,8 @@ If you have a CD-R, DVD+R or rewritable disc to spare, help with testing is very
 
 ## License
 
-[MIT](LICENSE)
+Copyright © 2026–2027 N4nobody. Released under the [GPL-3.0](LICENSE) or, at your option, any later version of the GPL.
+
+You may use, change and pass on DiscLink freely, and even charge for it. Whoever distributes it or a modified version must provide the source code under the same license. It comes without any warranty.
+
+Version 0.1.9 and earlier were released under the MIT license, which still applies to them.

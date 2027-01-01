@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 
 /// Errors raised anywhere in UDFKit. Messages are shown to the user, so they are in Chinese.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 
 /// Blank discs: what they are, and having the drive format rewritable ones (MMC-5, 6.5 and 6.24).

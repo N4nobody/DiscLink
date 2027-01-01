@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import SwiftUI
 
 // Liquid Glass (macOS 26+) with plain fallbacks for older systems.

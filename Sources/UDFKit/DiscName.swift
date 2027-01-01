@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 
 /// Names that work on Windows too. A disc can hold others and macOS doesn't mind them, but

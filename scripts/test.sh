@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Full test run without a drive:
 #   1. unit tests (swift run udfkit-tests)
 #   2. end-to-end: images formatted by macOS's own newfs_udf, written by udfdisc while

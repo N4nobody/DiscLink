@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 
 /// Decides when a disc in a drive is opened without a click: once per insertion.

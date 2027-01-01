@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds "DiscLink.app" into build/ (release, ad-hoc signed), with the icon from Resources/.
 # The app is called 光盘通 on Chinese systems and DiscLink elsewhere (localized display name).
 set -euo pipefail
@@ -64,8 +65,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleIdentifier</key><string>local.udfdisc</string>
     <key>CFBundleExecutable</key><string>UDFDiscApp</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.1.9</string>
-    <key>CFBundleVersion</key><string>19</string>
+    <key>CFBundleShortVersionString</key><string>0.2.0</string>
+    <key>CFBundleVersion</key><string>20</string>
+    <key>NSHumanReadableCopyright</key><string>Copyright © 2026–2027 N4nobody
+GPL-3.0-or-later</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
@@ -73,5 +76,6 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
 codesign --force --sign - "$APP"
 echo "已生成：$ROOT/${APP}（${ICON_KIND}）"

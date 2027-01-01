@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 
 /// Something made of fixed-size sectors: a disc image file or a real optical drive.

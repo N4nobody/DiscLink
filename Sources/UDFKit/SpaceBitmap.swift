@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 
 /// Unallocated-space bitmap of a partition (bit set = block free), kept in memory while writing.

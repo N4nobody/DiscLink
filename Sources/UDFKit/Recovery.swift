@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 
 /// Write-once discs whose last write was cut off (power failure, unplugged drive, crash).

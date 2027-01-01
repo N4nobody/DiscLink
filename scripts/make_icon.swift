@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Draws the app icon: a complete silver disc on blue, with a Liquid Glass ring over its lower
 // right edge holding a blue puck with two-way arrows (Mac ⇄ Windows). The clear glass ring bends
 // the disc's rim and tracks underneath, like the ring in the macOS 26 Maps icon.

@@ -8,7 +8,7 @@
 
 Windows 用“类似于 USB 闪存驱动器”格式化的光盘，在 Mac 上也能直接拖文件进去。<br>拿回 Windows，照样能读，还能接着写。
 
-<a href="https://github.com/N4nobody/DiscLink/releases/latest"><img src="https://img.shields.io/github/v/release/N4nobody/DiscLink?label=%E6%9C%80%E6%96%B0%E7%89%88&color=0A84FF" alt="最新版"></a> <a href="https://github.com/N4nobody/DiscLink/releases"><img src="https://img.shields.io/github/downloads/N4nobody/DiscLink/total?label=%E4%B8%8B%E8%BD%BD&color=5E5CE6" alt="下载"></a> <img src="https://img.shields.io/badge/macOS-14_%E6%88%96%E6%9B%B4%E6%96%B0-555" alt="macOS 14 或更新"> <img src="https://img.shields.io/badge/%E8%8A%AF%E7%89%87-Apple_%E8%8A%AF%E7%89%87-555" alt="Apple 芯片"> <a href="LICENSE"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-MIT-34C759" alt="MIT"></a>
+<a href="https://github.com/N4nobody/DiscLink/releases/latest"><img src="https://img.shields.io/github/v/release/N4nobody/DiscLink?label=%E6%9C%80%E6%96%B0%E7%89%88&color=0A84FF" alt="最新版"></a> <a href="https://github.com/N4nobody/DiscLink/releases"><img src="https://img.shields.io/github/downloads/N4nobody/DiscLink/total?label=%E4%B8%8B%E8%BD%BD&color=5E5CE6" alt="下载"></a> <img src="https://img.shields.io/badge/macOS-14_%E6%88%96%E6%9B%B4%E6%96%B0-555" alt="macOS 14 或更新"> <img src="https://img.shields.io/badge/%E8%8A%AF%E7%89%87-Apple_%E8%8A%AF%E7%89%87-555" alt="Apple 芯片"> <a href="LICENSE"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-GPL--3.0-34C759" alt="GPL-3.0"></a>
 
 ### [⬇︎ 下载最新版](https://github.com/N4nobody/DiscLink/releases/latest)
 
@@ -152,4 +152,8 @@ DVD-R 实测半分多钟。可擦写盘要由光驱先处理整张盘，可能�
 
 ## 许可证
 
-[MIT](LICENSE)
+Copyright © 2026–2027 N4nobody，以 [GPL-3.0](LICENSE) 或更高版本的 GPL 许可证发布。
+
+可以自由使用、修改和分发，也可以收费；但分发它或修改过的版本时，必须以同样的许可证提供源代码。程序不提供任何担保。
+
+0.1.9 及更早的版本以 MIT 许可证发布，那些版本仍按 MIT 使用。

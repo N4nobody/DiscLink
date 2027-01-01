@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Unit tests for UDFKit. Run with: swift run udfkit-tests
 import Foundation
 @testable import UDFKit

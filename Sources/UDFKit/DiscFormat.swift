@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 
 /// An empty disc that can be made into the kind Windows creates with "Like a USB flash drive".

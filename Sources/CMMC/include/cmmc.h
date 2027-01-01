@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 // Thin C wrapper around IOKit's MMC / SCSITask user client, so Swift can send raw
 // SCSI commands (READ, WRITE, GET CONFIGURATION, ...) to an optical drive.
 #ifndef CMMC_H
