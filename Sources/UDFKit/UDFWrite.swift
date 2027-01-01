@@ -464,17 +464,17 @@ extension UDFVolume {
 
     // MARK: Public write API
 
-    /// Upper bound for a repair plus a complete recovery VAT, checked before any append.
-    private func checkDirectoryRepairCapacity(_ dir: FileEntry, fids: [FID]) throws {
+    /// Upper bound for writing one folder again plus a complete recovery VAT, checked before any append.
+    private func checkDirectoryCapacity(_ dir: FileEntry, fids: [FID]) throws {
         guard vatRef != nil else { return }
         func add(_ a: UInt64, _ b: UInt64) throws -> UInt64 {
             let (value, overflow) = a.addingReportingOverflow(b)
-            guard !overflow else { throw UDFError(L("空间不足：目录修复的空间需求过大", "Not enough space: the directory repair budget is too large")) }
+            guard !overflow else { throw UDFError(L("空间不足：改动这个文件夹需要的空间太大", "Not enough space: changing this folder needs too much room")) }
             return value
         }
         func multiply(_ a: UInt64, _ b: UInt64) throws -> UInt64 {
             let (value, overflow) = a.multipliedReportingOverflow(by: b)
-            guard !overflow else { throw UDFError(L("空间不足：目录修复的空间需求过大", "Not enough space: the directory repair budget is too large")) }
+            guard !overflow else { throw UDFError(L("空间不足：改动这个文件夹需要的空间太大", "Not enough space: changing this folder needs too much room")) }
             return value
         }
         func roundedUp(_ value: UInt64, by unit: UInt64) -> UInt64 {
@@ -519,8 +519,8 @@ extension UDFVolume {
         let inPartition = nwa >= UInt64(partition.start) && nwa < partitionEnd
         let available = min(UInt64(device.appendableSectors), inPartition ? partitionEnd - nwa : 0)
         guard available >= required else {
-            throw UDFError(L("空间不足：目录修复需要预留 \(required) 个扇区（含失败恢复空间），当前可用 \(available) 个",
-                             "Not enough space: folder repair requires \(required) reserved sectors, including recovery space; \(available) are available"))
+            throw UDFError(L("空间不足：改动这个文件夹需要预留 \(required) 个扇区（含失败恢复空间），当前可用 \(available) 个",
+                             "Not enough space: changing this folder requires \(required) reserved sectors, including recovery space; \(available) are available"))
         }
     }
 
@@ -532,7 +532,7 @@ extension UDFVolume {
         let fids = try readFIDs(dir)
         // Keep this outside vatTransaction: a rejected preflight must never attempt
         // even the transaction's recovery write.
-        try checkDirectoryRepairCapacity(dir, fids: fids)
+        try checkDirectoryCapacity(dir, fids: fids)
         try transaction {
             try writeDirectory(dir, fids, now: nil)
         }
@@ -572,7 +572,7 @@ extension UDFVolume {
         if let existing = existingEntry {
             if isDir.boolValue && existing.isDirectory {
                 let items = try FileManager.default.contentsOfDirectory(at: source, includingPropertiesForKeys: nil, options: [])
-                for item in items where item.lastPathComponent != ".DS_Store" {
+                for item in items where !DiscName.isFinderFile(item.lastPathComponent) {
                     specs += try collectAddSpecs(from: item, to: normalizedPath + "/" + item.lastPathComponent, overwrite: overwrite, depth: depth + 1)
                 }
                 return specs
@@ -582,7 +582,7 @@ extension UDFVolume {
         if isDir.boolValue {
             specs.append(ImportItemSpec(path: normalizedPath, directory: true, overwrite: existingEntry != nil, size: 0))
             let items = try FileManager.default.contentsOfDirectory(at: source, includingPropertiesForKeys: nil, options: [])
-            for item in items where item.lastPathComponent != ".DS_Store" {
+            for item in items where !DiscName.isFinderFile(item.lastPathComponent) {
                 specs += try collectAddSpecs(from: item, to: normalizedPath + "/" + item.lastPathComponent, overwrite: overwrite, depth: depth + 1)
             }
             return specs
@@ -737,7 +737,42 @@ extension UDFVolume {
 
     /// Creates a folder. Intermediate folders must exist.
     public func makeDirectory(_ path: String) throws {
+        if let name = Self.components(path).last { try Self.checkNewName(name, isDirectory: true) }
         try transaction { try makeDirectoryInTransaction(path) }
+    }
+
+    /// Gives a file or folder another name in the same folder. Only the folder's list of names is
+    /// written again, so it takes as little room on a write-once disc for a large file as for a small one.
+    public func rename(_ path: String, to name: String) throws {
+        if let r = readOnlyReason { throw UDFError(L("无法写入：\(r)", "Can't write: \(r)")) }
+        let (parent, oldName, _) = try parentAndName(path)
+        var fids = try readFIDs(parent)
+        func position(_ matches: (String) -> Bool) -> Int? { fids.firstIndex { !$0.isDeleted && !$0.isParent && matches($0.name) } }
+        guard let i = position({ $0 == oldName }) ?? position({ DiscName.same($0, oldName) }) else {
+            throw UDFError(L("找不到：\(path)", "Not found: \(path)"))
+        }
+        let raw = CS0.encode(name)
+        guard raw != fids[i].nameRaw else { return }
+        try Self.checkNewName(name, isDirectory: fids[i].isDirectory)
+        // Changing only upper and lower case is fine: then the one that has the name is the item itself.
+        guard !fids.indices.contains(where: { $0 != i && !fids[$0].isDeleted && !fids[$0].isParent && DiscName.same(fids[$0].name, name) }) else {
+            throw UDFError(L("已经存在：\(name)", "Already exists: \(name)"))
+        }
+        fids[i].nameRaw = raw
+        // Like a repair, this writes one existing folder again. Say so before the first write if there's no room.
+        try checkDirectoryCapacity(parent, fids: fids)
+        try transaction {
+            let state = try stageDirectory(parent)
+            state.fids = fids
+            state.markDirty(now: Date())
+        }
+    }
+
+    /// For names somebody typed. Files added from a Mac may keep theirs.
+    private static func checkNewName(_ name: String, isDirectory: Bool) throws {
+        guard let problem = DiscName.problem(in: name) else { return }
+        let hint = problem == .empty ? "" : "\n" + L("可以改成“\(DiscName.fixed(name, isDirectory: isDirectory))”。", "You could use “\(DiscName.fixed(name, isDirectory: isDirectory))” instead.")
+        throw UDFError(problem.explanation + hint)
     }
 
     private func makeDirectoryInTransaction(_ path: String) throws {
@@ -841,7 +876,7 @@ extension UDFVolume {
 
     private func addContents(of folder: URL, into path: String, overwrite: Bool, progress: (UInt64) -> Void) throws {
         let items = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: [])
-        for item in items where item.lastPathComponent != ".DS_Store" {
+        for item in items where !DiscName.isFinderFile(item.lastPathComponent) {
             try addItem(from: item, to: path + "/" + item.lastPathComponent, overwrite: overwrite, progress: progress)
         }
     }

@@ -47,10 +47,11 @@ public enum DiscImportPlanner {
     }
 
     /// Read-only planning. Cancellation discards all earlier choices, including approved replacements.
-    public static func plan(_ sources: [URL], into path: String,
+    /// `fixNames` changes names that don't work on Windows (see `unusableNames`) to ones that do.
+    public static func plan(_ sources: [URL], into path: String, fixNames: Bool = false,
                             list: @escaping (String) async throws -> [UDFEntry],
                             decide: @escaping (DiscImportConflict) async -> DiscImportChoice) async throws -> [DiscImportGroup]? {
-        let planner = Builder(list: list, decide: decide)
+        let planner = Builder(fixNames: fixNames, list: list, decide: decide)
         let parent = UDFVolume.components(path).joined(separator: "/")
         do {
             for source in sources {
@@ -81,13 +82,15 @@ public enum DiscImportPlanner {
 
     /// Each folder is loaded once. New folders and earlier batch entries share this projected namespace.
     private final class Builder {
+        let fixNames: Bool
         let list: (String) async throws -> [UDFEntry]
         let decide: (DiscImportConflict) async -> DiscImportChoice
         var folders: [String: [String: Item]] = [:]
         var groups: [DiscImportGroup] = []
         var finalFiles: [String: Position] = [:]
 
-        init(list: @escaping (String) async throws -> [UDFEntry], decide: @escaping (DiscImportConflict) async -> DiscImportChoice) {
+        init(fixNames: Bool, list: @escaping (String) async throws -> [UDFEntry], decide: @escaping (DiscImportConflict) async -> DiscImportChoice) {
+            self.fixNames = fixNames
             self.list = list
             self.decide = decide
         }
@@ -117,8 +120,11 @@ public enum DiscImportPlanner {
                 folders[parent] = items
             }
             func path(_ name: String) -> String { parent.isEmpty ? name : parent + "/" + name }
-            var name = source.lastPathComponent
+            let original = source.lastPathComponent
+            var name = fixNames && DiscName.problem(in: original) != nil ? DiscName.fixed(original, isDirectory: directory) : original
             var onDisc = false, merging = false
+            // "a:b" and "a|b" both become "a-b": that isn't a conflict anyone could decide on.
+            if name != original, folders[parent]?[key(name)]?.planned == true { name = copyName(for: name, directory: directory, in: parent) }
             if let existing = folders[parent]?[key(name)] {
                 name = existing.name
                 let copy = copyName(for: name, directory: directory, in: parent)
@@ -134,7 +140,7 @@ public enum DiscImportPlanner {
                 }
             }
             try UDFVolume.validateFilename(name)
-            guard CS0.encode(name).count <= 255 else {
+            guard DiscName.fits(name) else {
                 throw UDFError(L("光盘不能使用这个名称：\(name)", "This name cannot be stored on the disc: \(name)"))
             }
             let target = path(name)
@@ -147,7 +153,7 @@ public enum DiscImportPlanner {
             }
             if directory {
                 let children = try FileManager.default.contentsOfDirectory(at: source, includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey])
-                for child in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) where child.lastPathComponent != ".DS_Store" {
+                for child in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) where !DiscName.isFinderFile(child.lastPathComponent) {
                     _ = try await collect(child, in: target, into: &steps)
                 }
             }
@@ -156,17 +162,10 @@ public enum DiscImportPlanner {
 
         /// Finder-style numeric suffix before the extension. A directory's dots are part of its name.
         func copyName(for name: String, directory: Bool, in parent: String) -> String {
-            let ext = directory ? "" : (name as NSString).pathExtension
-            let stem = ext.isEmpty ? name : (name as NSString).deletingPathExtension
+            let (stem, ending) = DiscName.split(name, isDirectory: directory)
             var number = 2
             while true {
-                var base = stem, ending = ext.isEmpty ? "" : "." + ext
-                let suffix = " \(number)"
-                while base.count > 1 && CS0.encode(base + suffix + ending).count > 255 { base.removeLast() }
-                // An unusually long extension may itself exceed the limit after adding a suffix.
-                while !ending.isEmpty && CS0.encode(base + suffix + ending).count > 255 { ending.removeLast() }
-                if CS0.encode(base + suffix + ending).count > 255 { base = "" }
-                let proposed = base + suffix + ending
+                let proposed = DiscName.joined(stem, " \(number)", ending)
                 if folders[parent]?[key(proposed)] == nil { return proposed }
                 number += 1
             }

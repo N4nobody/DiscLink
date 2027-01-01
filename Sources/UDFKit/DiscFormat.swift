@@ -35,7 +35,7 @@ public enum DiscFormat {
         guard !name.isEmpty else { throw UDFError(L("请给光盘起个名字", "Give the disc a name")) }
         guard name.utf16.count <= maxNameLength else { throw UDFError(L("名字太长了，最多 \(maxNameLength) 个字", "The name is too long; use at most \(maxNameLength) characters")) }
         // The characters Windows doesn't accept in a volume name.
-        guard !name.unicodeScalars.contains(where: { $0.value < 0x20 || "\\/:*?\"<>|".unicodeScalars.contains($0) }) else {
+        guard !name.unicodeScalars.contains(where: { $0.value < 0x20 || DiscName.forbidden.unicodeScalars.contains($0) }) else {
             throw UDFError(L("名字里不能有 \\ / : * ? \" < > | 这些符号", "The name can't contain \\ / : * ? \" < > or |"))
         }
         return name

@@ -31,7 +31,7 @@ DiscLink talks to the optical drive directly and adds the missing half:
 | | Finder | DiscLink |
 |---|:---:|:---:|
 | Open, preview and copy files off the disc | ✅ | ✅ |
-| Add, replace and delete files | — | ✅ |
+| Add, replace, rename and delete files | — | ✅ |
 | Format a blank disc this way | — | ✅ |
 | Find earlier files after an interrupted write | — | ✅ |
 
@@ -42,12 +42,12 @@ DiscLink talks to the optical drive directly and adds the missing half:
 <td width="50%" valign="top">
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/home-en-dark.webp"><img src="docs/images/home-en-light.webp" width="100%" alt="An open disc: the disc, its free space and the buttons on top, the files below"></picture>
 <h4>Insert a disc and it opens</h4>
-The ring shows how full it is. Press Space to preview a file, drag it to the Finder to copy it off, or sort, search and create folders.
+The ring shows how full it is. Press Space to preview a file, drag it to the Finder to copy it off, or sort, search, rename and create folders.
 </td>
 <td width="50%" valign="top">
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/write-en-dark.webp"><img src="docs/images/write-en-light.webp" width="100%" alt="Writing 8 items, with progress, size and time left"></picture>
 <h4>Drop files to write them</h4>
-You see the progress and the time left, and everything is read back to verify it. Replace, keep both or skip files with the same name, or cancel halfway.
+You see the progress and the time left, and everything is read back to verify it. Replace, keep both or skip files with the same name. Names that don't work on Windows are pointed out first, and you can cancel halfway.
 </td>
 </tr>
 <tr>

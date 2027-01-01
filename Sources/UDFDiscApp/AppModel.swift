@@ -120,6 +120,13 @@ private struct OperationFailure: LocalizedError {
     var errorDescription: String? { message }
 }
 
+/// A typed name that doesn't work, and what to do with the suggested one.
+struct RejectedName {
+    let explanation: String
+    let suggestion: String
+    let useSuggestion: () -> Void
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     @Published var drives: [DriveInfo] = []
@@ -166,6 +173,14 @@ final class AppModel: ObservableObject {
     // View state lives here: this toolchain has no SwiftUI macro plugin, so `@State` isn't available.
     @Published var newFolderName = ""
     @Published var askingFolderName = false
+    /// A typed name that can't be used, with one that can.
+    @Published var rejectedName: RejectedName?
+    /// The item whose name the list should turn into a text field.
+    @Published var renameRequest: UDFEntry.ID?
+    /// A name is being edited in the list: shortcuts belong to the text.
+    @Published var isRenaming = false
+    /// The list moves to the selection once, for an item that changed its place.
+    var scrollsToSelection = false
     @Published var confirmingDelete = false
     @Published var confirmingDirectoryRepair = false
     @Published var dropTargeted = false
@@ -173,11 +188,13 @@ final class AppModel: ObservableObject {
     /// A name conflict came up in this import; the sheet stays until all are answered.
     @Published private(set) var resolvingConflicts = false
     @Published private(set) var importConflict: DiscImportConflict?
+    @Published private(set) var unusableNames: [UnusableName]?
     @Published var applyChoiceToRemainder = false
     @Published private(set) var dragExport: DragExport?
     /// A local copy of a file on the disc, shown in Quick Look.
     @Published var previewURL: URL?
     private var conflictResponse: CheckedContinuation<DiscImportChoice, Never>?
+    private var namesResponse: CheckedContinuation<NameChoice, Never>?
     private var importChoices: [DiscImportConflict.Kind: DiscImportChoice] = [:]
 
     /// The UDFVolume is not thread-safe: it is only ever touched on this queue.
@@ -214,7 +231,7 @@ final class AppModel: ObservableObject {
     /// A disc is open and no sheet, alert or operation is in the way: menu commands may act on it.
     var acceptsCommands: Bool {
         info != nil && busy == nil && !preparingImport && pendingWrite == nil && checkReport == nil && errorMessage == nil
-            && !askingFolderName && !confirmingDelete && !confirmingDirectoryRepair && !confirmingRepair
+            && !askingFolderName && !confirmingDelete && !confirmingDirectoryRepair && !confirmingRepair && !isRenaming && rejectedName == nil
     }
     var pathComponents: [String] { path.split(separator: "/").map(String.init) }
 
@@ -567,6 +584,10 @@ final class AppModel: ObservableObject {
     func close() async {
         pendingWrite = nil
         answerImportConflict(.cancel)
+        answerUnusableNames(.cancel)
+        rejectedName = nil
+        renameRequest = nil
+        isRenaming = false
         confirmingDirectoryRepair = false
         confirmingRepair = false
         dragExportSource?.cancel()
@@ -859,6 +880,18 @@ final class AppModel: ObservableObject {
         response.resume(returning: choice)
     }
 
+    /// Off the main thread: a folder can hold a great many files.
+    private nonisolated static func findUnusableNames(_ urls: [URL]) async throws -> [UnusableName] {
+        try DiscImportPlanner.unusableNames(in: urls)
+    }
+
+    func answerUnusableNames(_ choice: NameChoice) {
+        guard let response = namesResponse else { return }
+        namesResponse = nil
+        unusableNames = nil
+        response.resume(returning: choice)
+    }
+
     private func performAdd(_ urls: [URL], into folder: String, on destination: UDFVolume) async {
         defer {
             preparingImport = false
@@ -867,7 +900,18 @@ final class AppModel: ObservableObject {
         }
         let groups: [DiscImportGroup]
         do {
-            let plan = try await DiscImportPlanner.plan(urls, into: folder, list: { path in
+            let odd = try await Self.findUnusableNames(urls)
+            guard volume === destination, path == folder else { return }
+            var choice = NameChoice.keep
+            if !odd.isEmpty {
+                choice = await withCheckedContinuation { response in
+                    namesResponse = response
+                    unusableNames = odd
+                    resolvingConflicts = true
+                }
+            }
+            guard choice != .cancel else { return }
+            let plan = try await DiscImportPlanner.plan(urls, into: folder, fixNames: choice == .fix, list: { path in
                 try await self.run { vol in
                     guard vol === destination else { throw UDFError(L("目标光盘已更换", "The destination disc has changed")) }
                     return try destination.list(path)
@@ -880,6 +924,8 @@ final class AppModel: ObservableObject {
             groups = plan
             resolvingConflicts = false
             filter = ""   // the new items should be in view
+        } catch is CancellationError {
+            return
         } catch {
             errorTitle = L("无法准备添加文件", "Could Not Prepare the Import")
             errorMessage = error.localizedDescription
@@ -955,11 +1001,55 @@ final class AppModel: ObservableObject {
     }
 
     func makeFolder(named name: String) {
-        let trimmed = name.trimmingCharacters(in: .whitespaces)
-        guard canWrite, !trimmed.isEmpty else { return }
-        let target = path.isEmpty ? trimmed : path + "/" + trimmed
-        guardWrite { [self] in
-            Task { await self.perform(L("正在新建文件夹…", "Creating the folder…")) { v, _ in try v.makeDirectory(target) } }
+        useName(name) { [self] name in
+            let target = path.isEmpty ? name : path + "/" + name
+            guardWrite { [self] in
+                Task { await self.perform(L("正在新建文件夹…", "Creating the folder…")) { v, _ in try v.makeDirectory(target) } }
+            }
+        }
+    }
+
+    /// The one selected item, if it can get another name.
+    var renamableEntry: UDFEntry? {
+        let items = selectedEntries
+        return canWrite && items.count == 1 ? items[0] : nil
+    }
+
+    /// Turns the selected item's name into a text field.
+    func askForNewName() {
+        if let e = renamableEntry { renameRequest = e.id }
+    }
+
+    func rename(_ entry: UDFEntry, to typed: String) {
+        guard entries.contains(entry) else { return }   // the disc may have been closed meanwhile
+        useName(typed, for: entry) { [self] name in
+            let folder = (entry.path as NSString).deletingLastPathComponent
+            guardWrite { [self] in
+                Task {
+                    guard await perform(L("正在重命名“\(entry.name)”…", "Renaming “\(entry.name)”…"), { v, _ in try v.rename(entry.path, to: name) }) else { return }
+                    guard selection.isEmpty else { return }   // something else was selected while the drive was busy
+                    if !filter.isEmpty, !name.localizedStandardContains(filter) { filter = "" }   // keep it in view
+                    scrollsToSelection = true
+                    selection = [folder.isEmpty ? name : folder + "/" + name]
+                }
+            }
+        }
+    }
+
+    /// Goes on with a typed name if it works on Windows and isn't taken; otherwise says what is wrong.
+    private func useName(_ typed: String, for entry: UDFEntry? = nil, _ action: @escaping (String) -> Void) {
+        let name = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard canWrite, !name.isEmpty, name != entry?.name else { return }
+        if let problem = DiscName.problem(in: name) {
+            let better = DiscName.fixed(name, isDirectory: entry?.isDirectory ?? true)
+            rejectedName = RejectedName(explanation: problem.explanation, suggestion: better) { [weak self] in
+                self?.useName(better, for: entry, action)
+            }
+        } else if let other = entries.first(where: { $0.id != entry?.id && DiscName.same($0.name, name) }) {
+            errorTitle = L("这个名字已被使用", "This Name Is Already Taken")
+            errorMessage = L("这里已经有“\(other.name)”了，请换一个名字。", "There is already an item named “\(other.name)” here. Choose another name.")
+        } else {
+            action(name)
         }
     }
 

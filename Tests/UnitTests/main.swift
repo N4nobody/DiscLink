@@ -21,7 +21,14 @@ func expectThrows(_ body: () throws -> Void, _ what: String = "", line: Int = #l
     do { try body(); failed.append("\(current)（第 \(line) 行）应该报错但没有：\(what)") } catch {}
 }
 
+/// `udfkit-tests 2/4` runs every fourth test, beginning with the second, so that several can run side by side.
+let part = CommandLine.arguments.dropFirst().first.map { $0.split(separator: "/").compactMap { Int($0) } } ?? [1, 1]
+precondition(part.count == 2 && part[1] > 0 && (1 ... part[1]).contains(part[0]), "udfkit-tests [part/parts]")
+var seen = 0
+func isMine() -> Bool { defer { seen += 1 }; return seen % part[1] == part[0] - 1 }
+
 func test(_ name: String, _ body: () throws -> Void) {
+    guard isMine() else { return }
     current = name
     let before = failed.count
     do { try body() } catch { failed.append("\(name)：意外错误 \(error)") }
@@ -1203,6 +1210,7 @@ test("原子导出：读盘失败保护本地旧文件、目录累计进度单�
 }
 
 await runDiscImportTests()
+await runNameTests()
 await runCancelTests()
 runAutoOpenTests()
 runRecoveryTests()

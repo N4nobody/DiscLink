@@ -55,6 +55,7 @@ extension UDFVolume {
             }
         }
         var visited = Set<LBAddr>()
+        var unusable: [String] = [], alike: [String] = []   // names Windows has trouble with
         func walk(_ dir: FileEntry, _ path: String) throws {
             try checkCancelled()
             let fids = try readFIDs(dir)
@@ -71,9 +72,12 @@ extension UDFVolume {
                     offset += f.size
                 }
             }
+            var names = Set<String>()
             for f in fids where !f.isDeleted && !f.isParent {
                 try checkCancelled()
                 let p = path + "/" + f.name
+                if DiscName.problem(in: f.name) != nil { unusable.append(p) }
+                if !names.insert(f.name.lowercased()).inserted { alike.append(p) }
                 guard !visited.contains(f.icbAddr) else { continue }   // hard link
                 visited.insert(f.icbAddr)
                 let fe: FileEntry
@@ -97,6 +101,13 @@ extension UDFVolume {
         claim(fsdAddr, L("文件集描述符", "File set descriptor"))
         for b in try ownedBlocks(root) { claim(b, "/") }
         try walk(root, "")
+        func list(_ paths: [String]) -> String { paths.prefix(5).joined(separator: L("、", ", ")) + (paths.count > 5 ? L(" 等", " …") : "") }
+        if !unusable.isEmpty {
+            report.notes.append(L("\(unusable.count) 个名字在 Windows 上不能用，建议重命名：\(list(unusable))", "\(unusable.count) names don't work on Windows; consider renaming: \(list(unusable))"))
+        }
+        if !alike.isEmpty {
+            report.notes.append(L("\(alike.count) 个名字和同一文件夹里的另一个只差大小写，Windows 分不清，建议重命名：\(list(alike))", "\(alike.count) names differ from another one in the same folder only in upper and lower case, which Windows can't tell apart; consider renaming: \(list(alike))"))
+        }
 
         if let bm = bitmap {
             for (a, who) in owner where a.partition == bm.ref {

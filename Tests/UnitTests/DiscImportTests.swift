@@ -4,6 +4,7 @@ import Foundation
 @MainActor
 func runDiscImportTests() async {
     let name = "导入计划：重名、合并和取消，在 DVD-R 镜像写入前解决整批冲突"
+    guard isMine() else { return }
     current = name
     let before = failed.count
     do { try await exerciseDiscImport() } catch { failed.append("\(name)：\(error)") }

@@ -53,9 +53,14 @@ finish_groups() {
     done
 }
 
-unit_tests() {
+unit_tests() {  # in four parts side by side
     echo "== 单元测试"
-    if (cd "$ROOT" && .build/debug/udfkit-tests) | sed 's/^/  /'; then ok "单元测试全部通过"; else bad "单元测试有失败"; fi
+    local n parts=()
+    for n in 1 2 3 4; do (cd "$ROOT" && exec .build/debug/udfkit-tests "$n/4") > "part$n" 2>&1 & parts+=($!); done
+    local good=1
+    for n in "${parts[@]}"; do wait "$n" || good=0; done
+    sed 's/^/  /' part1 part2 part3 part4
+    if [ "$good" = 1 ]; then ok "单元测试全部通过"; else bad "单元测试有失败"; fi
 }
 
 # Test data: tiny (stored inside the file entry), medium, large, Chinese names, a folder of 122 files.
@@ -119,9 +124,20 @@ read_back() {  # image: compare what we wrote through our own reader
     if [ "$(ls out/资料/子文件夹 | wc -l | tr -d ' ')" = "120" ]; then ok "子文件夹剩 120 项"; else bad "子文件夹数量不对"; fi
 }
 
+rename_items() {  # image, options...: gives the items the names that the checks below look for
+    local img=$1; shift
+    t "重命名文件（只改大小写）" "$B" rename "$@" "$img" /LARGE.BIN large.bin
+    t "重命名文件夹" "$B" rename "$@" "$img" "/old folder" "资料"
+    t "重命名子文件夹里的文件" "$B" rename "$@" "$img" "/资料/子文件夹/file_9.txt" "第 9 个文件 – 名字变长了.txt"
+    t_fail "重命名不覆盖同名的" "$B" rename "$@" "$img" /tiny.txt LARGE.bin
+    t_fail "不能改成 Windows 不接受的名字" "$B" rename "$@" "$img" /tiny.txt "CON.txt"
+    if "$B" ls "$img" / | grep -q "  large.bin$" && ! "$B" ls "$img" / | grep -q "old folder"; then ok "列表里是新名字"; else bad "列表里不是新名字"; fi
+}
+
 compare_in_macos() {  # mounted at $MP
     if same "$MP/large.bin" src/large.bin && same "$MP/tiny.txt" src/tiny2.txt; then ok "macOS 挂载后文件一致"; else bad "macOS 挂载后文件不一致"; fi
     if [ ! -e "$MP/资料/子文件夹/file_7.txt" ] && [ -d "$MP/空文件夹" ]; then ok "macOS 看到删除和新文件夹"; else bad "macOS 目录状态不对"; fi
+    if same "$MP/资料/子文件夹/第 9 个文件 – 名字变长了.txt" "src/资料/子文件夹/file_9.txt" && [ ! -e "$MP/资料/子文件夹/file_9.txt" ] && [ ! -e "$MP/old folder" ] && ls "$MP" | grep -qx large.bin; then ok "macOS 看到重命名后的名字"; else bad "macOS 看到的名字不对"; fi
     if same "$MP/资料/说明 文档.txt" "src/资料/说明 文档.txt"; then ok "macOS 读中文文件名"; else bad "macOS 中文文件名"; fi
 }
 
@@ -133,9 +149,10 @@ rewritable_suite() {  # image, packet size
     echo "== ${img}（可擦写盘，模拟每包 $pk 块，严格对齐）"
     t "写入小文件（内嵌在文件条目里）" "$B" put "${O[@]}" "$img" src/tiny.txt /tiny.txt
     t "写入 150KB 文件" "$B" put "${O[@]}" "$img" src/medium.bin /medium.bin
-    t "写入 25MB 文件" "$B" put "${O[@]}" "$img" src/large.bin /large.bin
-    t "写入含 122 个文件的中文文件夹" "$B" put "${O[@]}" "$img" "src/资料" "/资料"
+    t "写入 25MB 文件" "$B" put "${O[@]}" "$img" src/large.bin /LARGE.BIN
+    t "写入含 122 个文件的中文文件夹" "$B" put "${O[@]}" "$img" "src/资料" "/old folder"
     t "新建文件夹" "$B" mkdir "${O[@]}" "$img" /空文件夹
+    rename_items "$img" "${O[@]}"
     t_fail "同名文件不覆盖" "$B" put "${O[@]}" "$img" src/tiny.txt /tiny.txt
     t "覆盖文件" "$B" put --overwrite "${O[@]}" "$img" src/tiny2.txt /tiny.txt
     t "删除文件" "$B" rm "${O[@]}" "$img" /medium.bin
@@ -196,9 +213,10 @@ write_once_suite() {  # image, link blocks (7 after every write on CD-R; 16 afte
     else echo "== ${img}（一次性写入盘，模拟 CD-R：每次写入后跳过 $link 个扇区）"; fi
     if "$B" info "$img" | grep -q "写入：不可用"; then ok "不用追加模式打开时不允许写"; else bad "没有拦截写入"; fi
     t "追加小文件" "$B" put "${O[@]}" "$img" src/tiny.txt /tiny.txt
-    t "追加 25MB 文件" "$B" put "${O[@]}" "$img" src/large.bin /large.bin
-    t "追加含 122 个文件的中文文件夹" "$B" put "${O[@]}" "$img" "src/资料" "/资料"
+    t "追加 25MB 文件" "$B" put "${O[@]}" "$img" src/large.bin /LARGE.BIN
+    t "追加含 122 个文件的中文文件夹" "$B" put "${O[@]}" "$img" "src/资料" "/old folder"
     t "新建文件夹" "$B" mkdir "${O[@]}" "$img" /空文件夹
+    rename_items "$img" "${O[@]}"
     t "覆盖文件（写新版本）" "$B" put --overwrite "${O[@]}" "$img" src/tiny2.txt /tiny.txt
     t "删除文件" "$B" rm "${O[@]}" "$img" "/资料/子文件夹/file_7.txt"
     local before after

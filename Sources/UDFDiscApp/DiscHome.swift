@@ -328,6 +328,9 @@ struct ActionBar: View {
             action(L("导出", "Export"), "square.and.arrow.down", L("把选中的项目复制到 Mac，也可以拖到访达或桌面", "Copy the selected items to this Mac, or drag them to Finder or the desktop")) {
                 model.exportPanel(model.selectedEntries)
             }
+            if model.renamableEntry != nil {
+                action(L("重命名", "Rename"), "pencil", L("给选中的项目换个名字（回车）", "Give the selected item another name (Return)")) { model.askForNewName() }
+            }
             if info.readOnlyReason == nil {
                 action(L("删除", "Delete"), "trash", L("从光盘上删除选中的项目", "Delete the selected items from the disc")) { model.confirmingDelete = true }
             }
@@ -336,7 +339,7 @@ struct ActionBar: View {
     }
 
     private func action(_ title: String, _ symbol: String, _ help: String, _ run: @escaping () -> Void) -> some View {
-        Button(action: run) { Label(title, systemImage: symbol).labelStyle(.titleAndIcon) }.buttonStyle(.borderless).help(help)
+        Button(action: run) { Label(title, systemImage: symbol).labelStyle(.titleAndIcon) }.buttonStyle(.borderless).fixedSize().help(help)
     }
 
     private var summary: String {

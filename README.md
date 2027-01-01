@@ -31,7 +31,7 @@ Windows 用“类似于 USB 闪存驱动器”格式化的光盘，在 Mac 上�
 | | 访达 | 光盘通 |
 |---|:---:|:---:|
 | 打开、预览、拷出文件 | ✅ | ✅ |
-| 添加、替换、删除文件 | — | ✅ |
+| 添加、替换、重命名、删除文件 | — | ✅ |
 | 把空白盘格式化成这种格式 | — | ✅ |
 | 写入中断后，找回之前的文件 | — | ✅ |
 
@@ -42,12 +42,12 @@ Windows 用“类似于 USB 闪存驱动器”格式化的光盘，在 Mac 上�
 <td width="50%" valign="top">
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/home-zh-dark.webp"><img src="docs/images/home-zh-light.webp" width="100%" alt="打开的光盘：上方是光盘、剩余空间和按钮，下方是文件列表"></picture>
 <h4>放进光盘就打开</h4>
-外圈显示用了多少空间。按空格直接预览文件，拖到访达就是拷出，也可以排序、查找、新建文件夹。
+外圈显示用了多少空间。按空格直接预览文件，拖到访达就是拷出，也可以排序、查找、重命名、新建文件夹。
 </td>
 <td width="50%" valign="top">
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/write-zh-dark.webp"><img src="docs/images/write-zh-light.webp" width="100%" alt="正在写入 8 项，显示进度、大小和剩余时间"></picture>
 <h4>拖进去就写入</h4>
-显示进度和剩余时间，写完自动读回校验。遇到同名文件可以替换、保留两者或跳过，中途也能取消。
+显示进度和剩余时间，写完自动读回校验。遇到同名文件可以替换、保留两者或跳过，名字在 Windows 上不能用会先提醒，中途也能取消。
 </td>
 </tr>
 <tr>
@@ -94,7 +94,7 @@ Windows 用“类似于 USB 闪存驱动器”格式化的光盘，在 Mac 上�
 > [!IMPORTANT]
 > 我们自己只在两台光驱上用 DVD-R 测过。第一次使用请先拿不重要的盘试，重要的文件留好备份。
 
-**一次性写入盘**（CD-R、DVD-R、DVD+R）只能往后追加：替换是写一份新版本，删除只是不再显示，空间都不会回来，在 Windows 上也是这样。**可擦写盘**删除后空间可以再用。
+**一次性写入盘**（CD-R、DVD-R、DVD+R）只能往后追加：替换是写一份新版本，删除只是不再显示，空间都不会回来，在 Windows 上也是这样。重命名不用重写文件，再大的文件也只占很少的空间。**可擦写盘**删除后空间可以再用。
 
 ## 常见问题
 

@@ -9,6 +9,7 @@ Run `swift build` in the project folder first; the tool is then at `.build/debug
 .build/debug/udfdisc info drive:1
 .build/debug/udfdisc ls drive:1 /
 .build/debug/udfdisc put drive:1 ~/Desktop/file.pdf /file.pdf
+.build/debug/udfdisc rename drive:1 /file.pdf contract.pdf
 .build/debug/udfdisc check drive:1
 .build/debug/udfdisc eject drive:1
 ```

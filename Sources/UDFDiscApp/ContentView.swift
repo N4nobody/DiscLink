@@ -21,7 +21,9 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { model.fullScreenChanged($0) }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { model.fullScreenChanged($0) }
         .sheet(isPresented: Binding(get: { model.resolvingConflicts }, set: { _ in })) {
-            if let conflict = model.importConflict {
+            if let names = model.unusableNames {
+                UnusableNamesView(names: names).environmentObject(model)
+            } else if let conflict = model.importConflict {
                 ImportConflictView(conflict: conflict).environmentObject(model)
             } else {
                 // Between two questions: checking the next names can take a moment on a disc.
@@ -49,6 +51,13 @@ struct ContentView: View {
             TextField(L("名称", "Name"), text: $model.newFolderName)
             Button(L("新建", "Create")) { model.makeFolder(named: model.newFolderName) }
             Button(L("取消", "Cancel"), role: .cancel) {}
+        }
+        .alert(L("这个名字不能用", "This Name Can't Be Used"), isPresented: Binding(get: { model.rejectedName != nil }, set: { if !$0 { model.rejectedName = nil } }),
+               presenting: model.rejectedName) { rejected in
+            Button(L("用建议的名字", "Use Suggested Name")) { rejected.useSuggestion() }
+            Button(L("取消", "Cancel"), role: .cancel) {}
+        } message: { rejected in
+            Text(rejected.explanation + "\n\n" + L("可以改成“\(rejected.suggestion)”。", "You could use “\(rejected.suggestion)” instead."))
         }
         .alert(L("格式化空白盘", "Format the Blank Disc"), isPresented: $model.askingDiscName) {
             TextField(L("光盘名字", "Disc name"), text: $model.newDiscName)

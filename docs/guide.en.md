@@ -25,7 +25,7 @@ On real hardware this has only been tested with a DVD-R; the other kinds have on
 - Double-click a folder to open it; the path above the list takes you back up. Double-click a file, or select it and press Space, to preview it without exporting it first. Previews are temporary read-only copies that are deleted when you quit; changes to them never reach the disc.
 - Sorting: click a column header (Name, Kind, Size, Date Modified), click again to reverse. Folders stay on top, names sort naturally (“file2” before “file10”), and your choice is remembered.
 - Finding files: type in the field at the top right (⌘F) to show only the items in the current folder whose names contain that text. Subfolders aren't searched.
-- The bottom shows the number of items. Select files and Quick Look, Export and Delete appear there.
+- The bottom shows the number of items. Select files and Quick Look, Export, Rename and Delete appear there.
 
 ## Copying to the disc
 
@@ -35,6 +35,14 @@ On real hardware this has only been tested with a DVD-R; the other kinds have on
 - Writing can be cancelled: the item being written won't appear on the disc, and items finished before it stay. On write-once discs, what was already recorded can't be reclaimed and takes up some space.
 - Don't cut the power or unplug the drive while writing; to stop, use Cancel. If it does happen, see [Discs with an interrupted write](#discs-with-an-interrupted-write).
 - If the app says further writes are disabled, close and reopen the disc and check the files you just added before adding anything again.
+
+## Renaming, and names on Windows
+
+- Select a file or folder and press Return, or click Rename at the bottom, to change its name right in the list. As in the Finder, you can also click the name of the selected item and wait a moment. Return confirms, Esc gives up. At first only the part before the extension is selected.
+- This works on write-once discs too: only the folder's list of names is recorded again at the end, not the contents, so even a very large file takes little space to rename.
+- Some names work on a Mac but not on Windows: those with `\ / : * ? " < > |` or a line break, those that end with a period or a space, and `CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9` and `LPT1` to `LPT9`, also with an extension. You can't use them when you rename something or create a folder; DiscLink suggests a similar name.
+- When files you add have such names, they are listed before anything is written. You can rename them as they are added or keep the names. Only the names on the disc change, not your originals.
+- For names that are already on a disc, and names in the same folder that differ only in upper and lower case, choose More › Check Disc.
 
 ## Copying to the Mac
 
@@ -61,8 +69,9 @@ Files from the unfinished write can't be recovered; add them again after the rep
 | Action | Keys | Action | Keys |
 |---|---|---|---|
 | Quick Look | Space or ⌘Y | Add files | ⇧⌘A |
-| Open | Return or ⌘↓ | New folder | ⇧⌘N |
+| Open | ⌘↓ | New folder | ⇧⌘N |
 | Enclosing folder | ⌘↑ | Export | ⇧⌘E |
 | Find by name | Type its first letters | Delete | ⌘⌫ |
 | Refresh | ⌘R | Eject disc | ⌘E |
 | Find | ⌘F | Close disc | ⇧⌘W |
+| Rename | Return (opens on a disc that can't be written) | | |

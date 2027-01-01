@@ -91,6 +91,7 @@ func runCancelTests() async {
     }
 
     let name = "导入：校验进度等于写入的字节数，核对文件名时可以取消"
+    guard isMine() else { return }
     current = name
     let before = failed.count
     do {

@@ -164,7 +164,10 @@ enum CS0 {
         }
     }
 
+    /// Names from a Mac can hold é as e and an accent, or Korean letters one by one. Windows would
+    /// show them apart, so they are put together here.
     static func encode(_ s: String) -> [UInt8] {
+        let s = s.precomposedStringWithCanonicalMapping
         if s.unicodeScalars.allSatisfy({ $0.value < 256 }) {
             return [8] + s.unicodeScalars.map { UInt8($0.value) }
         }

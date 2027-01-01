@@ -11,6 +11,7 @@ let usage = L("""
   get   <目标> <光盘路径> <本地路径>   复制到本机
   put   <目标> <本地路径> <光盘路径>   复制到光盘（--overwrite 覆盖同名）
   mkdir <目标> <光盘路径>        新建文件夹
+  rename <目标> <光盘路径> <新名字>   重命名文件或文件夹
   rm    <目标> <光盘路径>        删除文件或文件夹
   check <目标>                   检查光盘文件系统是否一致
   fix-vat <目标>                 一次性写入盘：在末尾按对齐重新写一份 VAT（不改动文件）
@@ -35,6 +36,7 @@ Usage: udfdisc <command> [options] ...
   get   <target> <disc path> <local path>   Copy to this Mac
   put   <target> <local path> <disc path>   Copy to the disc (--overwrite replaces same name)
   mkdir <target> <disc path>     Create a folder
+  rename <target> <disc path> <new name>   Rename a file or folder
   rm    <target> <disc path>     Delete a file or folder
   check <target>                 Check that the disc's file system is consistent
   fix-vat <target>               Write-once discs: record the VAT again, aligned, at the end (files unchanged)
@@ -169,6 +171,13 @@ do {
         guard args.count == 3 else { fail(usage) }
         let v = try openTarget(args[0], write: true)
         let src = URL(fileURLWithPath: args[1])
+        // The item itself is called what the disc path says.
+        var odd = try DiscImportPlanner.unusableNames(in: [src]).filter { $0.source != src }.map(\.source.lastPathComponent)
+        let target = (args[2] as NSString).lastPathComponent
+        if DiscName.problem(in: target) != nil { odd.insert(target, at: 0) }
+        if !odd.isEmpty {
+            FileHandle.standardError.write(Data((L("注意：\(odd.count) 个名字在 Windows 上不能用：", "Note: \(odd.count) names don't work on Windows: ") + odd.prefix(5).joined(separator: L("、", ", ")) + (odd.count > 5 ? " …" : "") + "\n").utf8))
+        }
         try v.add(from: src, to: args[2], overwrite: overwrite)
         guard try v.verify(args[2], against: src) else { fail(L("校验失败：光盘上的内容和原文件不一致", "Verification failed: what's on the disc differs from the original file")) }
         print(L("已写入并校验：\(args[2])  剩余 \(size(v.freeBytes))", "Written and verified: \(args[2])  \(size(v.freeBytes)) left"))
@@ -244,6 +253,10 @@ do {
     case "mkdir":
         guard args.count == 2 else { fail(usage) }
         try openTarget(args[0], write: true).makeDirectory(args[1])
+
+    case "rename":
+        guard args.count == 3 else { fail(usage) }
+        try openTarget(args[0], write: true).rename(args[1], to: args[2])
 
     case "rm":
         guard args.count == 2 else { fail(usage) }

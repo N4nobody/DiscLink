@@ -9,6 +9,7 @@
 .build/debug/udfdisc info drive:1
 .build/debug/udfdisc ls drive:1 /
 .build/debug/udfdisc put drive:1 ~/Desktop/文件.pdf /文件.pdf
+.build/debug/udfdisc rename drive:1 /文件.pdf 合同.pdf
 .build/debug/udfdisc check drive:1
 .build/debug/udfdisc eject drive:1
 ```

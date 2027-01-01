@@ -10,7 +10,7 @@ enum AppName {
 /// The project's web pages; opened in the browser, and only when asked for.
 enum Links {
     static let project = "https://github.com/N4nobody/DiscLink"
-    static var guide: String { project + "/blob/main/" + L("README.md#app-用法", "README.en.md#using-the-app") }
+    static var guide: String { project + "/blob/main/docs/" + L("guide.md", "guide.en.md") }
     static let releases = project + "/releases"
     static let issues = project + "/issues"
     static func open(_ link: String) { if let url = URL(string: link) { NSWorkspace.shared.open(url) } }
@@ -58,6 +58,8 @@ struct UDFDiscApp: App {
                 Button(L("预览", "Quick Look")) { if let e = model.previewableEntry { Task { await model.preview(e) } } }
                     .keyboardShortcut("y")
                     .disabled(!model.acceptsCommands || model.previewableEntry == nil)
+                Button(L("重命名", "Rename")) { model.askForNewName() }
+                    .disabled(!model.acceptsCommands || model.renamableEntry == nil)
                 Button(L("导出…", "Export…")) { model.exportPanel(model.selectedEntries) }
                     .keyboardShortcut("e", modifiers: [.command, .shift])
                     .disabled(!model.acceptsCommands || model.selection.isEmpty)
