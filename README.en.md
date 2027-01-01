@@ -83,7 +83,8 @@ To build it yourself, see [Development and testing](docs/development.en.md#build
 | Disc | Read | Write | Format when blank | Tested with real discs |
 |---|:---:|:---:|:---:|---|
 | **DVD-R** | ✅ | ✅ | ✅ | ✅ Written back and forth with Windows |
-| CD-R, DVD+R | ✅ | ✅ | ✅ | ⚠️ Not yet, only with disc images and a simulated drive |
+| CD-R | ✅ | ✅ | ✅ | ⚠️ A user formatted one on a Mac and could read and write it; discs formatted in Windows are still being confirmed |
+| DVD+R | ✅ | ✅ | ✅ | ⚠️ Not yet, only with disc images and a simulated drive |
 | CD-RW, DVD-RW, DVD+RW, BD-RE | ✅ | ✅ | ✅ | ⚠️ Not yet, only with disc images and a simulated drive |
 | DVD-RAM | ✅ | ✅ | ✅ | ⚠️ Not yet; formatting hasn't been simulated either |
 | BD-R, CD-R with UDF 1.50, UDF 2.50/2.60 | ✅ | — | — | ⚠️ Not yet |
@@ -91,7 +92,7 @@ To build it yourself, see [Development and testing](docs/development.en.md#build
 | Ordinary data discs, audio CDs, video discs | — | — | — | Left to the Finder, which opens them as usual |
 
 > [!IMPORTANT]
-> So far DiscLink has only been tested with DVD-R discs in two drives. Try it with a disc you can spare first, and keep a backup of important files.
+> We have only tested DiscLink ourselves with DVD-R discs in two drives. Try it with a disc you can spare first, and keep a backup of important files.
 
 **Write-once discs** (CD-R, DVD-R, DVD+R) can only be added to: replacing a file writes a new version and deleting only hides it, so the space never comes back. Windows works the same way. On **rewritable discs**, deleting frees the space.
 

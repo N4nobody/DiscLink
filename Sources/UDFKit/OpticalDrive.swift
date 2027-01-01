@@ -243,6 +243,7 @@ public final class OpticalDrive: SectorDevice {
         case (2, 0x04): return L("光驱还没准备好", "The drive isn't ready yet")
         case (3, _): return String(format: L("光盘介质错误（%02X/%02X），可能有坏块或划痕", "Disc media error (%02X/%02X); the disc may be damaged or scratched"), s.asc, s.ascq)
         case (5, 0x21): return L("地址超出光盘范围", "Address is beyond the end of the disc")
+        case (5, 0x26): return String(format: L("光驱不接受写入设置（Sense 5/26/%02X）", "The drive refuses the write settings (sense 5/26/%02X)"), s.ascq)
         case (5, 0x30): return L("光驱不支持这种盘或写入方式", "The drive doesn't support this disc or way of writing")
         case (7, _): return L("光盘写保护", "The disc is write-protected")
         default: return String(format: L("光驱报错：Sense %X/%02X/%02X", "Drive error: sense %X/%02X/%02X"), s.key, s.asc, s.ascq)
@@ -309,15 +310,27 @@ public final class OpticalDrive: SectorDevice {
             }
             packetSectors = Int(t.be32(20))
             packetBase = t.be32(8)
-            try setWriteParameters(fixedPacket: true, trackMode: t[5] & 0x0F, dataMode: t[6] & 0x0F, packet: UInt32(packetSectors))
+            do { try setWriteParameters(fixedPacket: true, trackMode: t[5] & 0x0F, dataMode: t[6] & 0x0F, packet: UInt32(packetSectors)) }
+            catch { readOnlyReason = Self.cannotPrepare(t, error) }
         case 0x13: packetSectors = 16                                   // DVD-RW restricted overwrite
         case 0x12, 0x1A, 0x2A: packetSectors = 16                       // DVD-RAM, DVD+RW (DL)
         case 0x43: packetSectors = 32                                   // BD-RE
         case 0x09, 0x11, 0x14, 0x15, 0x16, 0x1B, 0x2B:  // CD-R, DVD-R, DVD-RW sequential, DVD±R DL
-            try prepareAppend(profile: profile)
+            // Whatever keeps the drive from writing, the disc can still be read.
+            do { try prepareAppend(profile: profile) }
+            catch {
+                isSequential = false
+                readOnlyReason = Self.cannotPrepare(try? trackInfo(), error)
+            }
         case 0x41, 0x42: readOnlyReason = L("BD-R 暂不支持写入", "Writing BD-R isn't supported yet")
         default: readOnlyReason = L("这种盘（\(profileName)）不支持写入", "This kind of disc (\(profileName)) can't be written")
         }
+    }
+
+    /// Names the track's settings too, since what a drive accepts depends on them.
+    private static func cannotPrepare(_ track: [UInt8]?, _ error: Error) -> String {
+        let t = track.map { String(format: L("，轨道 %02X-%02X", ", track %02X-%02X"), $0[5], $0[6]) + ($0[6] & 0x10 != 0 ? "-\($0.be32(20))" : "") } ?? ""
+        return error.localizedDescription + t
     }
 
     /// Write-once media written like Windows' Live File System: an open session with one
@@ -368,7 +381,14 @@ public final class OpticalDrive: SectorDevice {
         isSequential = true
         sectorCount = max(sectorCount, t.be32(12))
         switch profile {
-        case 0x09: try setWriteParameters(fixedPacket: false, trackMode: t[5] & 0x0F, dataMode: t[6] & 0x0F, packet: 0)
+        case 0x09:
+            // Another program may have begun the track with fixed packets; then only whole ones can follow.
+            let packet = t[6] & 0x10 != 0 ? t.be32(20) : 0
+            guard packet == 0 || packet == 32 else {     // the only size UDF allows on CDs
+                throw UDFError(L("这张 CD-R 的包大小（\(packet)）不适合继续写入", "This CD-R's packet size (\(packet)) isn't suitable for adding files"))
+            }
+            appendAlignment = max(1, Int(packet))
+            try setWriteParameters(fixedPacket: packet > 0, trackMode: t[5] & 0x0F, dataMode: t[6] & 0x0F, packet: packet)
         case 0x11, 0x14, 0x15, 0x16: try setWriteParameters(fixedPacket: false, trackMode: t[5] & 0x0F, dataMode: 1, packet: 0)
         default: break   // DVD+R needs no write parameters
         }
@@ -421,26 +441,48 @@ public final class OpticalDrive: SectorDevice {
     /// incremental recording on DVD-R. All of them are write type 0; type 1 would be a whole track
     /// at once. On a disc that has been written to, the values have to match its track (MMC-5, table 506).
     /// `starting` a blank one, later sessions are allowed and the gaps between writes set to a unit.
+    ///
+    /// Drives differ in which combinations they take. If one turns down its current settings with the
+    /// necessary changes, go by its defaults instead and fill in the rest. Every attempt describes the
+    /// track as it is, and the drive compares them again before it writes, so none can spoil a disc.
     private func setWriteParameters(fixedPacket: Bool, trackMode: UInt8, dataMode: UInt8, packet: UInt32, starting: Bool = false) throws {
-        let sense = try execRetrying([0x5A, 0x08, 0x05, 0, 0, 0, 0, 0, 64, 0], in: 64)
-        let bdLen = Int(sense.be16(6))
-        let p = 8 + bdLen
-        guard sense.count >= p + 14, sense[p] & 0x3F == 0x05 else { throw UDFError(L("光驱不支持包写入参数页", "The drive doesn't support the packet writing parameters page")) }
-        let pageLen = Int(sense[p + 1]) + 2
-        var page = Array(sense[p ..< min(sense.count, p + pageLen)])
-        page[0] &= 0x3F
-        page[2] = page[2] & 0xE0                                        // no test write, type 0
-        page[3] = (page[3] & 0xC0) | (fixedPacket ? 0x20 : 0) | (trackMode & 0x0F)
-        page[4] = dataMode == 2 ? 10 : 8                                // Mode 2 Form 1 or Mode 1, 2048 bytes
-        page[8] = dataMode == 2 ? 0x20 : 0x00                           // session format
-        page[10] = UInt8(packet >> 24); page[11] = UInt8((packet >> 16) & 0xFF)
-        page[12] = UInt8((packet >> 8) & 0xFF); page[13] = UInt8(packet & 0xFF)
-        if starting {
-            page[3] |= 0xC0
-            if appendAlignment == 16 { page[2] |= 0x20; page[5] = 16 }
+        for attempt in 0 ... 3 {
+            var page = try writeParameters(defaults: attempt > 0)
+            page[0] &= 0x3F
+            page[2] = page[2] & 0xE0                                        // no test write, type 0
+            page[3] = (page[3] & 0xC0) | (fixedPacket ? 0x20 : 0) | (trackMode & 0x0F)
+            page[4] = dataMode == 2 ? 10 : 8                                // Mode 2 Form 1 or Mode 1, 2048 bytes
+            page[8] = dataMode == 2 ? 0x20 : 0x00                           // session format
+            page[10] = UInt8(packet >> 24); page[11] = UInt8((packet >> 16) & 0xFF)
+            page[12] = UInt8((packet >> 8) & 0xFF); page[13] = UInt8(packet & 0xFF)
+            if starting {
+                page[3] |= 0xC0
+                if appendAlignment == 16 { page[2] |= 0x20; page[5] = 16 }
+            }
+            if attempt >= 1 {
+                // Packets make an incremental data track, even where the disc calls it uninterrupted.
+                page[3] |= 0x05
+                page[2] |= 0x20; page[5] = [0x09, 0x0A].contains(mediaProfile) ? 7 : 16      // link size
+                if dataMode == 2, page.count >= 52 { page.replaceSubrange(48 ..< 52, with: [0, 0, 8, 0]) }   // subheader: data (UDF 2.01, 6.10.1)
+            }
+            if attempt >= 2 { page[3] |= 0xC0 }                             // later sessions allowed, as on a blank disc
+            if attempt >= 3 { page[2] &= ~0x40 }                            // no buffer underrun protection
+            let data = [UInt8](repeating: 0, count: 8) + page
+            do {
+                _ = try execPatiently([0x55, 0x10, 0, 0, 0, 0, 0, UInt8(data.count >> 8), UInt8(data.count & 0xFF), 0], out: data)
+                return
+            } catch let s as Sense {
+                guard s.key == 5, s.asc == 0x26, attempt < 3 else { throw UDFError(Self.describe(s)) }
+            }
         }
-        let data = [UInt8](repeating: 0, count: 8) + page
-        _ = try execRetrying([0x55, 0x10, 0, 0, 0, 0, 0, UInt8(data.count >> 8), UInt8(data.count & 0xFF), 0], out: data)
+    }
+
+    /// The write parameters page as the drive has it now, or its defaults for this disc.
+    private func writeParameters(defaults: Bool) throws -> [UInt8] {
+        let sense = try execRetrying([0x5A, 0x08, defaults ? 0x85 : 0x05, 0, 0, 0, 0, 0, 64, 0], in: 64)
+        let p = 8 + Int(sense.be16(6))
+        guard sense.count >= p + 14, sense[p] & 0x3F == 0x05 else { throw UDFError(L("光驱不支持包写入参数页", "The drive doesn't support the packet writing parameters page")) }
+        return Array(sense[p ..< min(sense.count, p + Int(sense[p + 1]) + 2)])
     }
 
     /// Opens a blank write-once disc for appending. Nothing is recorded yet.

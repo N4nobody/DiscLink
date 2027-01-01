@@ -24,8 +24,14 @@ final class SimulatedDrive: CommandLink {
     private var writes = 0
     /// How often a write is turned down while the laser is being calibrated for a disc.
     var busyAnswers = 0
+    /// How another program began the track of a CD-R: control nibble, data mode, and size of its fixed packets (0: variable).
+    var foreignTrack: (mode: UInt8, data: UInt8, packet: UInt32)? { didSet { while next % unit != 0 { next += 1 } } }
+    /// Which write parameters the drive takes. Real ones differ in how closely they look.
+    var accepts: ([UInt8]) -> Bool = { _ in true }
     /// Write parameters mode page, as a drive powers up with it.
-    private var page: [UInt8] = [5, 0x32, 0x41, 4, 8, 7] + [UInt8](repeating: 0, count: 46)
+    var defaults: [UInt8] = [5, 0x32, 0x41, 4, 8, 7] + [UInt8](repeating: 0, count: 46)
+    private lazy var page = defaults
+    func powerCycle() { page = defaults; changed = true }
 
     init(_ medium: Medium, capacity: UInt32 = 40960) { self.medium = medium; self.capacity = capacity }
 
@@ -36,7 +42,7 @@ final class SimulatedDrive: CommandLink {
     func record(_ s: UInt32, _ data: [UInt8]) { recorded[s] = data; status = 1; next = max(next, s + 1) }
 
     var isWriteOnce: Bool { [.cdr, .dvdr, .dvdPlusR].contains(medium) }
-    private var unit: UInt32 { medium == .cdr ? 1 : medium == .cdrw || medium == .bdre ? 32 : 16 }
+    private var unit: UInt32 { medium == .cdr ? max(1, foreignTrack?.packet ?? 0) : medium == .cdrw || medium == .bdre ? 32 : 16 }
     private var profile: UInt16 {
         switch medium {
         case .cdr: return 0x09
@@ -121,7 +127,8 @@ final class SimulatedDrive: CommandLink {
             if writes == failingWrite { throw OpticalDrive.Sense(key: 3, asc: 0x0C, ascq: 0) }
             if usesPage {
                 // Packet or incremental writing only, with the settings the track was begun with.
-                guard page[2] & 0x1F == 0, page[4] == 8, (page[3] & 0x20 != 0) == (medium == .cdrw), medium != .cdrw || page.be32(10) == 32,
+                let fixed = medium == .cdrw ? 32 : foreignTrack?.packet ?? 0
+                guard page[2] & 0x1F == 0, page[4] == (foreignTrack?.data == 2 ? 10 : 8), (page[3] & 0x20 != 0) == (fixed > 0), fixed == 0 || page.be32(10) == fixed,
                       medium != .dvdr || page[2] & 0x20 != 0 && page[5] == 16 else { throw OpticalDrive.Sense(key: 5, asc: 0x64, ascq: 0) }
             }
             if isWriteOnce {
@@ -138,7 +145,7 @@ final class SimulatedDrive: CommandLink {
             guard unsynchronized else { return [] }
             unsynchronized = false
             while next % unit != 0 { recorded[next] = [UInt8](repeating: 0, count: 2048); next += 1 }
-            next += medium == .cdr ? 7 : medium == .dvdr ? 16 : 0
+            next += medium == .cdr ? (unit == 1 ? 7 : 0) : medium == .dvdr ? 16 : 0
             return []
         case 0x46: return [0, 0, 0, 12, 0, 0, UInt8(profile >> 8), UInt8(profile & 0xFF), 0, 0, 0, 0, 0, 0, 0, 0]
         case 0x51:
@@ -152,16 +159,21 @@ final class SimulatedDrive: CommandLink {
             b[6] = (recorded.isEmpty ? 0x40 : 0) | (usesPage && page[2] & 0x0F != 0 ? 0 : 0x20) | (medium == .cdrw && status != 0 ? 0x10 : 0) | 1
             b.replaceSubrange(24 ..< 28, with: be(capacity))
             if medium == .cdrw { b.replaceSubrange(20 ..< 24, with: be(32)) }
+            if let t = foreignTrack {
+                b[5] = t.mode; b[6] = 0x20 | (t.packet > 0 ? 0x10 : 0) | t.data
+                b.replaceSubrange(20 ..< 24, with: be(t.packet))
+            }
             guard isWriteOnce else { return b }
             // Without incremental writing chosen, a blank DVD-R can't tell where to go on.
-            if medium != .dvdr || page[2] & 0x0F == 0 { b[7] |= 1; b.replaceSubrange(12 ..< 16, with: be(next)); b.replaceSubrange(16 ..< 20, with: be(capacity - next)) }
+            if medium != .dvdr || status != 0 || page[2] & 0x0F == 0 { b[7] |= 1; b.replaceSubrange(12 ..< 16, with: be(next)); b.replaceSubrange(16 ..< 20, with: be(capacity - next)) }
             if let last = recorded.keys.max() { b[7] |= 2; b.replaceSubrange(28 ..< 32, with: be(last)) }
             return b
         case 0x55:
             guard c[1] == 0x10, sent.count == Int(c.be16(7)), sent.count == 8 + page.count, sent[8] == 5, sent[9] == 0x32 else { throw invalid() }
+            guard accepts(Array(sent[8...])) else { throw OpticalDrive.Sense(key: 5, asc: 0x26, ascq: 0) }
             page = Array(sent[8...])
             return []
-        case 0x5A: return [0, UInt8(page.count + 6), 0, 0, 0, 0, 0, 0] + page
+        case 0x5A: return [0, UInt8(page.count + 6), 0, 0, 0, 0, 0, 0] + (c[2] >> 6 == 2 ? defaults : page)
         default: throw OpticalDrive.Sense(key: 5, asc: 0x20, ascq: 0)
         }
     }
@@ -275,6 +287,57 @@ func runFormatTests() {
         try DiscFormat.format(d, name: "A")
         sim.audioTrack = true
         expect(try open(sim).blankDisc() == nil)
+    }
+
+    test("光驱不接受写入设置时，盘仍然能打开和读取") {
+        for m in [SimulatedDrive.Medium.cdr, .dvdr, .cdrw] {
+            let sim = SimulatedDrive(m)
+            try DiscFormat.format(open(sim), name: "A")
+            try UDFVolume.open(open(sim)).makeDirectory("/照片")
+            sim.powerCycle()
+            sim.accepts = { _ in false }
+            let before = sim.log.count
+            let v = try UDFVolume.open(open(sim))
+            expect(try v.volumeName == "A" && v.list("/").map(\.name) == ["照片"])
+            expect(v.readOnlyReason?.contains("5/26/00") == true, "\(m)：\(v.readOnlyReason ?? "可写")")
+            expectThrows({ try v.makeDirectory("/不该写入") })
+            expect(!sim.log[before...].contains(0x2A), "只读时不能写盘")
+        }
+    }
+
+    test("CD-R 的固定包不是 32 扇区时只读") {
+        let sim = SimulatedDrive(.cdr)
+        try DiscFormat.format(open(sim), name: "A")
+        sim.foreignTrack = (5, 1, 16)
+        let before = sim.log.count
+        let v = try UDFVolume.open(open(sim))
+        expect(v.volumeName == "A" && v.readOnlyReason?.contains("16") == true && !sim.log[before...].contains(0x55), v.readOnlyReason ?? "可写")
+    }
+
+    test("别的程序格式化的 CD-R：按它的轨道继续写，光驱要求严格也可以") {
+        // Combinations some drives turn down: a track begun with Mode 2 needs the XA session format and
+        // subheader, packets are incremental tracks, and the link size on a CD is 7.
+        func strict(_ p: [UInt8]) -> Bool {
+            p[3] & 0x05 == 0x05 && (p[2] & 0x20 == 0 || p[5] == 7) && (p[3] & 0x20 == 0 || p.be32(10) == 32)
+                && (p[4] == 8 ? p[8] == 0 : p[4] == 10 && p[8] == 0x20 && Array(p[48 ..< 52]) == [0, 0, 8, 0])
+        }
+        for track in [(4, 1, 0), (4, 2, 0), (5, 2, 0), (7, 2, 0), (5, 1, 32), (4, 2, 32)] as [(mode: UInt8, data: UInt8, packet: UInt32)] {
+            let sim = SimulatedDrive(.cdr)
+            try DiscFormat.format(open(sim), name: "Windows")
+            sim.foreignTrack = track
+            sim.defaults[2] |= 0x20; sim.defaults[5] = 7
+            sim.accepts = strict
+            sim.powerCycle()
+            var v = try UDFVolume.open(open(sim))
+            expect(v.readOnlyReason == nil, "\(track)：\(v.readOnlyReason ?? "")")
+            let file = work.appendingPathComponent("foreign-\(UUID().uuidString)")
+            try Data((0 ..< 200_000).map { UInt8(truncatingIfNeeded: $0 &* 13) }).write(to: file)
+            try v.add(from: file, to: "/数据.bin")
+            sim.powerCycle()
+            v = try UDFVolume.open(open(sim))
+            expect(try v.verify("/数据.bin", against: file) && v.check().isClean, "\(track)")
+            if track.packet > 0, let at = v.vatLocation { expect((at + 1) % track.packet == 0, "VAT 不在包的末尾：\(at)") }
+        }
     }
 
     test("只读打开时不格式化") {
